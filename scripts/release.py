@@ -34,7 +34,7 @@ for text,idx in licenses.items():
 (root/'THIRD-PARTY.txt').write_text('\n'.join(notice),encoding='utf8')
 installer=out/'GlassImage-0.1.3-Setup-x64.exe'
 shutil.copyfile(build/'GlassImageSetup.exe',installer)
-members={'GlassImage.exe':build/'GlassImage.exe','glass_thumb.dll':build/'glass_thumb.dll','使用说明.md':root/'README.md','THIRD-PARTY.txt':root/'THIRD-PARTY.txt'}
+members={'GlassImage.exe':build/'GlassImage.exe','glass_thumb.dll':build/'glass_thumb.dll','使用说明.md':root/'docs/guide.zh-CN.md','THIRD-PARTY.txt':root/'THIRD-PARTY.txt'}
 with zipfile.ZipFile(installer,'a',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
     for name,f in members.items():z.write(f,name)
 with zipfile.ZipFile(installer) as z:
@@ -53,7 +53,7 @@ for name in members:(extracted/name).unlink()
 extracted.rmdir()
 source=out/'GlassImage-0.1.3-source.zip'
 files=[Path(n) for n in ['Cargo.toml','Cargo.lock','build.rs','README.md','THIRD-PARTY.txt','.gitignore']]
-for directory in ['src','assets','scripts','codec','thumb','setup','vendor']:
+for directory in ['src','assets','docs','scripts','codec','thumb','setup','vendor']:
     files.extend(sorted(f for f in Path(directory).rglob('*') if f.is_file() and '__pycache__' not in f.parts))
 with zipfile.ZipFile(source,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
     for f in files:z.write(f,Path('GlassImage')/f)

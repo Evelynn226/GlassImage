@@ -1,87 +1,105 @@
-# GlassImage 0.1.3
+<p align="center">
+  <img src="assets/icon.png" alt="" width="84">
+</p>
+<h1 align="center">GlassImage</h1>
+<p align="center">
+  用 Rust 编写的 Windows 图片查看器，支持实时玻璃背景、HDR 显示和轻量编辑。
+</p>
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#玻璃效果">玻璃效果</a> ·
+  <a href="#支持格式">支持格式</a> ·
+  <a href="#快捷键">快捷键</a> ·
+  <a href="#从源码构建">从源码构建</a>
+</p>
 
-Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图片和界面绘制在独立的 FP16 合成层，玻璃背景使用 [RustyFiles rf-glass](https://github.com/gelenmedya/rustyfiles/tree/ef1bb6a6e28c8a36db47745cf823df3bd2cbafc5/crates/rf-glass)。
+![GlassImage 深色主题下的雪峰插画，窗口两侧呈现蓝绿色桌面背景的磨砂与折射效果](docs/images/glass.webp)
 
-## 本版更新
+GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜色沿着窗口边缘折射，磨砂只作用于背景。按 **F11** 可以隐藏工具栏和玻璃背景，在纯黑画布上看图。
 
-- 文字先在标准亮度下绘制灰度蒙版，再由 scRGB 层按屏幕白电平上色，使用半粗体和物理像素对齐。工具栏图标使用加粗的矢量轮廓。
-- 打开或切换图片时，小图以 100% 显示，每个图像像素对应一个屏幕物理像素。超出可用查看区的图片等比缩小。按 0 可以主动放大小图填满查看区，按 1 回到实际像素。
-- 左上角信息卡的摘要和详情宽度分别为 232 和 278 个逻辑像素。默认背景不透明度 74%，在「设置 → 外观与玻璃 → 信息卡浓度」中可从 0 到 100 调整。按 I 隐藏。
-- 工具栏新增「编辑」。按 E 进入后，直接在图上拖出选区，拖动边或角调整范围，在选区内拖动可移动，选区外可重新框选。可左右旋转 90°，已选区域随图旋转。重置裁切框恢复整图，Esc 取消本次编辑。
+## 安装
 
-### 保存图片
+适用于 **Windows x64**，建议使用 Windows 11。
 
-- Enter 或 Ctrl+S 进入另存为面板，选格式后按 Enter 保存。默认在同目录生成“原名-编辑.png”，点击输入框可更换文件名或粘贴文件夹路径，也可以一键选图片目录或桌面。支持 PNG、JPEG（质量 95，透明区域填白）、无损 WebP、BMP、TIFF。按原图像素导出当前选区，与窗口大小和预览比例无关。导出后自动打开新文件。
-- 对静态 SDR JPEG、PNG、WebP、BMP，可点「替换原图」。确认前不会写入源文件。程序写入同一文件夹中的临时文件，检查源文件和目标文件的大小和修改时间后再替换。覆盖后无法撤销，重要原片建议先另存。
-- 导出单张图像，不保存 EXIF、GPS、图层或动画。照片按读取到的方向校正后再裁切。普通 PNG、JPEG、WebP 间转换尽可能保留嵌入的 ICC，16 位普通 PNG 保存为 PNG 可保留位深。HDR 转换成 SDR 副本，其他专业格式、多页和动画文件按当前合成图或首帧另存。HEIC、AVIF、JXL、TIFF、PSD/PSB 等不提供原格式替换。
+1. 准备 Windows x64 安装包 `GlassImage-0.1.3-Setup-x64.exe`。如果仓库的 **Releases** 暂未提供安装包，可以[从源码构建](#从源码构建)。
+2. 运行安装包。程序安装到 `%LOCALAPPDATA%\GlassImage`，无需管理员权限。当前安装包未签名。
+3. 将图片拖入窗口，或在资源管理器中右击图片，选择「用GlassImage打开」。Windows 11 可按 **Shift + F10** 打开经典菜单。
 
-## 0.1.2 的改进
+安装包包含资源管理器缩略图扩展。要把 GlassImage 设为默认查看器，打开「设置 → 一键关联全部格式」，再到 Windows 默认应用页面确认。
 
-- 左上角默认显示图片摘要，按 I、点击工具栏信息按钮或卡片关闭按钮可隐藏。切换图片、全屏或重启后仍记住显示开关。点卡片右上角箭头展开详情，窗口较小时用底部箭头翻页。
-- 在「设置 → 图片浏览」选择常规窗口（默认）、最大化或跟随图片。最大化在下次启动时生效。跟随图片在下一次打开或切换图片时调整窗口，按实际像素显示小图，大图按当前显示器工作区等比缩小。最小查看器尺寸为 640 × 490 逻辑像素。手动最大化和全屏优先。
-- 「锁定水平居中」默认关闭。开启后立即消除左右偏移，拖动及缩放时保持水平居中。按住 Ctrl 滚轮上下查看，向下滚动查看图像下方，按 0 恢复适应窗口。
-- 在「设置 → 外观与玻璃 → 界面字体」中选用系统已安装的字体，支持键入名称搜索、方向键选择、回车应用、Esc 返回。字体选择页可单独恢复默认字体。图标保持系统图标字体。
-- EXIF 支持 JPEG、HEIC、AVIF、PNG、WebP、TIFF 等格式，读取范围为文件前 32 MiB，缺失或不支持的元数据会略过。相机、镜头、曝光、方向、时间及 GPS 等均取自文件。GPS 只在展开时显示，分享截图前可按 I 隐藏。色彩信息中的 ICC 名称来自实际使用的配置文件。图片和拍摄信息仅在本机处理。
+## 玻璃效果
 
-## 0.1.1 的改进
+按 **S** 打开「外观与玻璃」，按 **D** 切换炭黑与浅色主题。玻璃由 [RustyFiles 的 rf-glass](https://github.com/gelenmedya/rustyfiles/tree/ef1bb6a6e28c8a36db47745cf823df3bd2cbafc5/crates/rf-glass) 实时渲染。
 
-- 兼容末尾 mdat 数据块长度写为 0 的 AVIF 文件，保留 10 位 PQ 和 BT.2020 色彩信息。
-- 内置 Rust HEVC 静态图解码器，支持 HEIC、HEIF 的主图、网格拼接、容器旋转、透明通道和 ICC，无需单独安装 HEVC 扩展。带辅助增益图的照片显示基础主图。
-- 滚轮、工具栏和键盘都围绕查看区中心缩放。每格从 1.20 倍改为 1.10 倍，采用带阻尼的弹簧动画。拖动平移后继续缩放时，中心像素保持不动。
-- 从旧版升级时退出查看器并运行新安装包即可，保留现有外观参数。
+| 想要的效果 | 调整方法 |
+| --- | --- |
+| 让背景颜色透进来 | 降低「底色浓度」，适当提高「饱和度」 |
+| 减少桌面文字的干扰 | 提高「磨砂」和「底色浓度」 |
+| 让窗口边缘的光线弯折更明显 | 提高「折射」，再用「着色」调整明暗 |
+| 复现上方主图 | 深色主题，磨砂 54、着色 45、折射 88、饱和度 38、底色浓度 32 |
 
-## 安装与系统集成
+![浅色主题下的外观与玻璃面板，可调节字体、磨砂、着色、折射、饱和度及底色浓度](docs/images/appearance.webp)
 
-1. 运行 `GlassImage-0.1.3-Setup-x64.exe` 并确认安装。安装目录为 `%LOCALAPPDATA%\GlassImage`，无需管理员权限。此安装程序没有数字签名。
-2. 可从开始菜单打开，也可以右击图片选择“用GlassImage打开”。Windows 11 的经典菜单在“显示更多选项”内，也可按 Shift+F10。
-3. 点击右上角齿轮 → “一键关联全部格式”。程序向 Windows 注册所有支持的扩展名并打开默认应用设置。在系统页面确认希望设为默认的格式。不同 Windows 版本可能需要逐项确认，程序不写入受保护的 UserChoice。
-4. 缩略图使用 64 位 COM 扩展，在未配置其他处理器的扩展名上注册。资源管理器请使用中、大或超大图标，关闭“始终显示图标，从不显示缩略图”。系统可能会缓存此前的缩略图结果。仅支持调用 Windows Shell 缩略图接口的文件管理器。
-5. 退出程序后从 Windows 设置 → 应用 → 已安装的应用中卸载。卸载注销扩展并保留个人外观设置。更新或卸载遇到文件占用时请关闭预览窗口，必要时注销并重新登录后重试。
+> 玻璃效果在本机采集和处理窗口后方的画面。部分系统会将窗口排除在截图和录屏之外，遇到这种情况可暂时关闭玻璃。捕获不可用时，程序会回退到纯色背景。
 
-## 使用
+## 浏览与色彩
+
+- **按原始尺寸打开。** 小图以 100% 显示，大图等比缩小到查看区。滚轮围绕中心平滑缩放，按住 Ctrl 滚动可上下查看长图。开启「锁定水平居中」可以避免左右偏移。
+- **查看照片信息。** 按 I 显示或隐藏左上角摘要，展开后可查看拍摄时间、相机、镜头、曝光参数和 GPS。分享截图前可收起位置详情。
+- **显示 HDR。** 支持 PQ、HLG、BT.2020、Display P3 和常见 RGB ICC 配置。启用 Windows HDR 后，程序通过 FP16 scRGB 输出，按显示器报告的峰值处理高光。在 SDR 屏幕上自动进行色调和色域映射。
+
+## 支持格式
+
+| 类别 | 可打开的格式 |
+| --- | --- |
+| 常用图片 | JPEG / JPG / JPE / JFIF、PNG / APNG、WebP、GIF、BMP、ICO |
+| 新型编码 | AVIF、HEIC / HEIF、JPEG XL（JXL） |
+| 设计与高动态范围 | PSD / PSB、TIFF / TIF、Radiance HDR / RGBE、OpenEXR |
+| 其他 | TGA、QOI、DDS、PPM、PBM、PGM、PAM |
+
+动画和多页文件显示首帧或首页。PSD / PSB 读取合成图，保存源文件时请启用「最大兼容性」。JPEG 和 Apple HEIC 的辅助 HDR 增益图暂不应用。详见[格式、色彩与解码限制](docs/guide.zh-CN.md#格式和颜色)。
+
+## 裁切与旋转
+
+按 **E** 进入编辑，拖出选区后可移动选框或拉动边角。按 **R** 顺时针旋转，选区会跟随图片旋转。导出按原图像素计算，与当前缩放比例无关。
+
+![GlassImage 裁切工具，显示三分网格、选区尺寸、旋转及保存选项](docs/images/crop.webp)
+
+- **另存为** 支持 PNG、JPEG、无损 WebP、BMP 和 TIFF。默认在原图目录生成带「-编辑」后缀的 PNG 副本。
+- **替换原图** 支持静态 SDR JPEG、PNG、WebP 和 BMP，写入前会要求确认。覆盖无法撤销。
+
+导出结果为单张静态图片，不保留 EXIF、GPS、动画或图层。HDR 图片会另存为 SDR 副本，建议保留原片。
+
+## 快捷键
 
 | 操作 | 快捷方式 |
 | --- | --- |
-| 打开图片 | Ctrl+O，拖放文件，或命令行传入图片路径 |
-| 以查看区中心缩放，每格 1.10 倍，带轻微回弹 | 鼠标滚轮 |
-| 平移 | 按住左键拖动，Ctrl + 滚轮垂直平移 |
-| 在适应窗口和原始像素之间切换 | 双击 |
-| 上一张、下一张 | ←、→ 或 PageUp、PageDown |
-| 放大、缩小 | +、− |
-| 适应窗口、实际像素 | 0、1 |
-| 顺时针旋转 | R，进入编辑可保存当前方向 |
-| 编辑、另存为、取消 | E 或 C、Ctrl+S、Esc |
-| 显示或隐藏左上角图片信息 | I，展开后可在文件夹中定位 |
-| 深色或浅色 | D |
-| 外观与设置 | S |
-| 全屏 | F11，Esc 退出全屏 |
-| 关闭面板或窗口 | Esc |
+| 打开图片 | Ctrl + O，或拖放文件 |
+| 上一张 / 下一张 | ← / →，或 Page Up / Page Down |
+| 居中缩放 / 垂直平移 | 滚轮 / Ctrl + 滚轮 |
+| 自由平移 | 按住鼠标左键拖动 |
+| 适应窗口 / 实际像素 | 0 / 1，或双击切换 |
+| 图片信息 / 全屏 | I / F11 |
+| 切换主题 / 设置 | D / S |
+| 编辑 / 顺时针旋转 | E / R |
+| 另存为 / 返回 | Ctrl + S / Esc |
 
-设置里可以切换 rf-glass，调整磨砂、着色、折射、饱和度和底色浓度。调低底色浓度能看到更多背景。配置保存在 `%LOCALAPPDATA%\GlassImage\appearance.json`。玻璃使用本地实时桌面捕获，不上传图像。rf-glass 在部分系统上会启用捕获排除，录屏或共享窗口不可见时可以关闭玻璃。捕获不可用时自动使用纯色。
+## 从源码构建
 
-## 格式和颜色
-
-- 支持 JPG、JPEG、JPE、JFIF、PNG、APNG、BMP、GIF、WebP、ICO、AVIF、HEIC、HEIF、JXL、PSD、PSB、TIF、TIFF、HDR、RGBE、EXR、TGA、QOI、DDS、PPM、PBM、PGM、PAM。动画或多页文件显示首帧或首页。DDS、TIFF 的编码以 image 解码器支持的子集为准。
-- Photoshop 使用文档合成图，支持灰度、RGB、近似 CMYK，8/16/32 位，原始、PackBits RLE、ZIP 及 ZIP 预测。请保存时启用“最大兼容性”。不合成独立图层。通过随机访问跳过图层数据。
-- 主程序最多读取 1 GiB 有效数据、1 亿像素，缩略图最多 256 MiB、4000 万像素。PSD/PSB 跳过的图层数据不计入读取上限，图像资源区上限为 64 MiB。大图需要足够内存和显存。
-- 支持常见 RGB ICC、EXIF 方向、Display P3、BT.2020、PQ 和 HLG。通过 Direct2D 与 DirectComposition 输出线性 scRGB，Windows HDR 显示器按 DXGI 报告的峰值压缩高光，SDR 图片按 Windows 的 SDR 白电平显示。SDR 屏幕或关闭自动 HDR 时使用亮度压缩与色域映射。
-- 无绝对亮度元数据的场景线性 HDR/EXR 以 1.0 对应 203 nit 处理。HLG 以 1000 nit 参考显示器换算。EXR 可识别常见 BT.2020、P3-D65 和 ACEScg 色度，其他未识别的原色按 sRGB 处理。JPEG 和 Apple HEIC 的辅助 HDR 增益图、复杂 AVIF 派生图、专色和印刷打样不在本版支持范围。
-
-## 构建
-
-需要 x64 Windows、Rust stable MSVC 1.98 或更新版本、Visual Studio C++ 构建工具和 Windows SDK。首次构建要获取 crates.io 和固定提交的 rf-glass。AVIF 使用附带的 avif-decode 3.0.0 源码，关闭外部汇编，增加 AV1 色彩元数据、尺寸读取和解码限制。保留了 BSD 许可。预生成的图标和插图已包含在源码内。
+准备 x64 Windows、Rust stable MSVC 1.98 或更新版本、Visual Studio C++ 构建工具和 Windows SDK。首次构建需要联网获取依赖及固定提交的 rf-glass。
 
 ```powershell
 cargo build --workspace --release --locked
 cargo test --workspace --release --locked
-cargo clippy --workspace --release --all-targets --locked -- -D warnings
+.\target\release\GlassImage.exe
+```
+
+如需生成安装包和源码压缩包，在完成构建后使用 Python 3.11 或更新版本运行以下命令。输出位于 `dist\`。
+
+```powershell
 python -X utf8 scripts/release.py
 ```
 
-构建后可直接运行 `target\release\GlassImage.exe`，系统集成需要同目录的 `glass_thumb.dll`。安装器工程产生的是打包前的可执行程序，必须运行发布脚本才能生成完整安装包。发布脚本使用 Python 3.11+ 标准库，并验证安装负载、缩略图 DLL、启动画面和源码包。可选的素材再生成脚本使用 Pillow、pillow-heif、resvg-py、NumPy 和 FFmpeg。第三方许可见 THIRD-PARTY.txt。
+[完整使用说明与诊断](docs/guide.zh-CN.md) · [第三方许可](THIRD-PARTY.txt) · [rf-glass 许可](assets/rf-glass-LICENSE)
 
-## 诊断
-
-`GlassImage.exe --diagnose "图片路径"` 启动短暂的置顶诊断窗口，执行缩放，写入当前目录的 diagnostic.json 和 diagnostic.png。计时包含 150 个连续呈现间隔，画面为应用自己的绘图层，不包含实时桌面。数值表示渲染提交速度和浮点缓冲区读数，无法代替屏幕实测亮度或校色仪测量。
-
-`GlassImage.exe --snapshot preview.png --settings` 导出关闭玻璃的设置页，可附加图片路径、`--light`、`--info`（展开拍摄信息）、`--hide-info`、`--appearance` 或 `--fonts`。可用 `--edit --crop` 预览裁切工具、`--save-as` 预览另存面板，用 `--font=字体名称` 指定预览字体。诊断截图可能包含个人信息。
+<sub>展示图使用 GlassImage 的界面渲染层和 rf-glass 离屏渲染接口合成，背景与示例插画为原创素材。实际玻璃效果随桌面内容和参数变化。</sub>

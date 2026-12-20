@@ -1,0 +1,10 @@
+[package]
+name="GlassImageSetup"
+version="0.1.3"
+edition="2024"
+[dependencies]
+anyhow="1"
+rfd="0.18"
+zip={version="6",default-features=false,features=["deflate-flate2"]}
+[build-dependencies]
+winresource="0.1"

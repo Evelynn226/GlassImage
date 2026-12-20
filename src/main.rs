@@ -1,0 +1,1277 @@
+#![windows_subsystem = "windows"]
+mod destination;
+mod draw;
+mod edit;
+mod fonts;
+mod metadata;
+mod save;
+mod system;
+mod ui;
+mod windowing;
+mod zoom;
+use anyhow::{Context, Result};
+use draw::{Bitmap, Canvas, Rect};
+use glass_codec::{EXT, Photo};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+use tao::{
+    dpi::{LogicalSize, PhysicalPosition},
+    event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    keyboard::KeyCode,
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
+    window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Window, WindowBuilder},
+};
+use ui::{Act, Hit};
+use windows::Win32::{Foundation::HWND, Graphics::Dwm::*};
+
+use windowing::Startup;
+use zoom::{Spring, View};
+const DEFAULT_FONT: &str = "Microsoft YaHei UI";
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Options {
+    dark: bool,
+    glass: bool,
+    params: [f32; 5],
+    hdr: bool,
+    info: bool,
+    info_opacity: f32,
+    centered: bool,
+    startup: Startup,
+    font: String,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            dark: true,
+            glass: true,
+            params: [65., 64., 60., 34., 93.],
+            hdr: true,
+            info: true,
+            info_opacity: 74.,
+            centered: false,
+            startup: Startup::Normal,
+            font: DEFAULT_FONT.into(),
+        }
+    }
+}
+
+struct Job {
+    seq: usize,
+    path: PathBuf,
+    peak: f32,
+    white: f32,
+}
+struct Loaded {
+    seq: usize,
+    files: Vec<PathBuf>,
+    result: Result<(Photo, metadata::Details)>,
+}
+fn extension(p: &Path) -> String {
+    p.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+fn read_source(path: &Path) -> Result<(Vec<u8>, fs::Metadata)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let file_info = file.metadata()?;
+    let size = file_info.len();
+    let data = glass_codec::read_input(size, glass_codec::MAX_BYTES, |off, buf| {
+        file.seek(SeekFrom::Start(off))?;
+        file.read_exact(buf)
+    })?;
+    Ok((data, file_info))
+}
+fn read_photo(path: &Path, peak: f32, white: f32) -> Result<(Photo, metadata::Details)> {
+    let (data, file_info) = read_source(path)?;
+    Ok((
+        glass_codec::load_with_white(&data, &extension(path), peak, white)?,
+        metadata::read(&data, &file_info),
+    ))
+}
+fn worker(proxy: EventLoopProxy<Loaded>, seq: Arc<AtomicUsize>) -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        while let Ok(mut job) = rx.recv() {
+            while let Ok(j) = rx.try_recv() {
+                job = j
+            }
+            let result = std::panic::catch_unwind(|| read_photo(&job.path, job.peak, job.white))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("解码器未能读取这个文件")));
+            if seq.load(Ordering::Relaxed) != job.seq {
+                continue;
+            }
+            let mut files = job
+                .path
+                .parent()
+                .and_then(|p| fs::read_dir(p).ok())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| EXT.contains(&extension(p).as_str()) && p.is_file())
+                .collect::<Vec<_>>();
+            files.sort_by_cached_key(|p| {
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+            });
+            if proxy
+                .send_event(Loaded {
+                    seq: job.seq,
+                    files,
+                    result,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    tx
+}
+struct App {
+    canvas: Canvas,
+    win: Window,
+    art: Bitmap,
+    logo: Bitmap,
+    pic: Option<Bitmap>,
+    opt: Options,
+    tx: mpsc::Sender<Job>,
+    seq: Arc<AtomicUsize>,
+    path: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    idx: usize,
+    details: metadata::Details,
+    space: String,
+    dims: (f32, f32),
+    peak: f32,
+    turn: i32,
+    editor: Option<edit::Editor>,
+    saving: Option<save::Pending>,
+    destination: Option<destination::Destination>,
+    hdr_image: bool,
+    view: View,
+    target: View,
+    spring: Spring,
+    fit: bool,
+    auto_size: bool,
+    moving: bool,
+    last: Instant,
+    settings: bool,
+    appearance: bool,
+    picker: Option<fonts::Picker>,
+    expanded: bool,
+    page: usize,
+    ctrl: bool,
+    full: bool,
+    running: bool,
+    loading: bool,
+    err: Option<String>,
+    exit: bool,
+    mouse: (f32, f32),
+    drag: bool,
+    slide: Option<(usize, Rect)>,
+    hits: Vec<Hit>,
+    hovered: Instant,
+    click: Option<(Instant, (f32, f32))>,
+}
+impl App {
+    fn area(&self) -> Rect {
+        let (w, h) = self.dims;
+        if self.full {
+            Rect(0., 0., w, h)
+        } else {
+            Rect(0., 54., w, h - if self.pic.is_some() { 166. } else { 85. })
+        }
+    }
+    fn ext(&self) -> String {
+        self.path
+            .as_ref()
+            .map(|p| extension(p).to_ascii_uppercase())
+            .unwrap_or_default()
+    }
+    fn size(&self) -> String {
+        if self.details.bytes >= 1048576 {
+            format!("{:.1} MB", self.details.bytes as f32 / 1048576.)
+        } else {
+            format!("{:.0} KB", self.details.bytes as f32 / 1024.)
+        }
+    }
+    fn glass_status(&self) -> String {
+        if !self.opt.glass {
+            "玻璃已关闭".into()
+        } else if self.running {
+            "rf-glass".into()
+        } else if matches!(
+            rf_glass::state(self.win.hwnd()),
+            rf_glass::GlassState::Failed(_)
+        ) {
+            "玻璃不可用 · 纯色".into()
+        } else {
+            "rf-glass · 启动中".into()
+        }
+    }
+    fn look(&mut self) {
+        let hwnd = self.win.hwnd();
+        let dark = self.opt.dark;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                HWND(hwnd as _),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&i32::from(dark) as *const i32).cast(),
+                4,
+            );
+            let _ = DwmSetWindowAttribute(
+                HWND(hwnd as _),
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&DWMWCP_ROUND as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                4,
+            );
+        }
+        if !self.opt.glass {
+            rf_glass::detach(hwnd);
+            self.running = false;
+            return;
+        }
+        let [frost, tint, refraction, saturation, _] = self.opt.params;
+        rf_glass::set_look(
+            rf_glass::LookParams {
+                frost,
+                tint,
+                refraction,
+                saturation,
+            }
+            .clamped(),
+        );
+        match rf_glass::state(hwnd) {
+            rf_glass::GlassState::Running | rf_glass::GlassState::Starting => {
+                rf_glass::set_dark(hwnd, dark)
+            }
+            _ => {
+                rf_glass::attach(hwnd, dark);
+            }
+        }
+    }
+    fn save(&self) {
+        if fs::create_dir_all(system::home()).is_ok()
+            && let Ok(v) = serde_json::to_vec(&self.opt)
+        {
+            let _ = fs::write(system::prefs(), v);
+        }
+    }
+    fn output(&self) -> f32 {
+        if self.opt.hdr { self.peak } else { 80. }
+    }
+    fn load(&mut self, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        self.path = Some(path.clone());
+        self.loading = true;
+        self.pic = None;
+        self.editor = None;
+        self.err = None;
+        self.page = 0;
+        self.drag = false;
+        self.moving = false;
+        self.win.set_title(&format!(
+            "{}  ·  GlassImage",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.tx.send(Job {
+            seq,
+            path,
+            peak: self.output(),
+            white: self.canvas.white,
+        });
+    }
+    fn loaded(&mut self, l: Loaded) {
+        if self.seq.load(Ordering::Relaxed) != l.seq {
+            return;
+        }
+        self.files = l.files;
+        self.loading = false;
+        self.idx = self
+            .files
+            .iter()
+            .position(|p| Some(p) == self.path.as_ref())
+            .unwrap_or(0);
+        match l.result.and_then(|(photo, details)| {
+            self.details = details;
+            self.hdr_image = photo.hdr;
+            self.space = if photo.hdr {
+                format!(
+                    "{} · HDR{}",
+                    photo.label,
+                    if self.output() > 80. { "" } else { " → SDR" }
+                )
+            } else {
+                match &photo.icc_name {
+                    Some(name) => format!("{} · {name}", photo.label),
+                    None => photo.label.clone(),
+                }
+            };
+            self.canvas.upload(&photo)
+        }) {
+            Ok(b) => {
+                if self.opt.startup == Startup::Image && !self.full {
+                    windowing::follow(&self.win, (b.w, b.h));
+                }
+                self.pic = Some(b);
+                self.turn = 0;
+                self.auto_size = true;
+                self.center(true, false)
+            }
+            Err(e) => self.err = Some(e.to_string()),
+        }
+    }
+    fn center(&mut self, fit: bool, animate: bool) {
+        let Some(pic) = &self.pic else { return };
+        let (w, h) = if self.turn % 2 == 0 {
+            (pic.w, pic.h)
+        } else {
+            (pic.h, pic.w)
+        };
+        let r = self.area().inset(if self.full { 0. } else { 14. });
+        let z = if fit {
+            zoom::fit_scale(
+                (w, h),
+                (r.2, r.3),
+                self.canvas.dpi,
+                self.auto_size && self.editor.is_none(),
+            )
+        } else {
+            1. / self.canvas.dpi
+        };
+        self.target = View { x: 0., y: 0., z };
+        self.fit = fit;
+        self.spring.reset();
+        self.moving = animate;
+        if !animate {
+            self.view = self.target
+        } else {
+            self.last = Instant::now()
+        }
+    }
+    fn frame(&self) -> Rect {
+        let Some(pic) = &self.pic else {
+            return Rect::default();
+        };
+        let (x, y) = self.area().mid();
+        let (w, h) = if self.turn % 2 == 0 {
+            (pic.w, pic.h)
+        } else {
+            (pic.h, pic.w)
+        };
+        let (w, h) = (w * self.view.z, h * self.view.z);
+        Rect(x + self.view.x - w / 2., y + self.view.y - h / 2., w, h)
+    }
+    fn begin_edit(&mut self) {
+        if self.editor.is_some() {
+            return;
+        }
+        let Some(pic) = &self.pic else { return };
+        self.editor = Some(edit::Editor::new(pic.w as u32, pic.h as u32, self.turn));
+        self.settings = false;
+        self.picker = None;
+        self.drag = false;
+        if self.full {
+            self.full = false;
+            self.win.set_fullscreen(None);
+        }
+        self.center(true, false);
+    }
+    fn export(&mut self, overwrite: bool) -> Result<()> {
+        let (Some(editor), Some(path)) = (&self.editor, &self.path) else {
+            return Ok(());
+        };
+        let target = if overwrite {
+            anyhow::ensure!(
+                save::replaceable(path, self.hdr_image),
+                "该格式请另存为新文件，保留原始数据。"
+            );
+            path.clone()
+        } else {
+            let target = self
+                .destination
+                .as_ref()
+                .context("未选择保存位置")?
+                .path()?;
+            if target.exists() && target.canonicalize()? == path.canonicalize()? {
+                anyhow::ensure!(
+                    save::replaceable(path, self.hdr_image),
+                    "该格式请另存为新文件。"
+                );
+            }
+            target
+        };
+        self.saving = save::Export {
+            source: path.clone(),
+            original: self.details.stamp.context("无法检查源文件修改时间")?,
+            target,
+            turn: self.turn,
+            crop: editor.selection,
+        }
+        .start()?;
+        if self.saving.is_some() {
+            self.destination = None;
+        }
+        Ok(())
+    }
+    fn zoom(&mut self, steps: f32) {
+        let Some(pic) = &self.pic else { return };
+        if !steps.is_finite() || steps == 0. || self.drag {
+            return;
+        }
+        let lo = (8. / pic.w.max(pic.h)).min(0.025);
+        let hi =
+            (64. / self.canvas.dpi).max(self.area().2.max(self.area().3) / pic.w.min(pic.h) * 2.);
+        self.target.zoom(steps, lo, hi);
+        self.fit = false;
+        if !self.moving {
+            self.last = Instant::now()
+        }
+        self.moving = true;
+    }
+    fn wheel(&mut self, steps: f32) {
+        if self.editor.is_some() || !steps.is_finite() || steps == 0. {
+            return;
+        }
+        if let Some(p) = &mut self.picker {
+            p.scroll(-(steps * 3.).round() as isize);
+            return;
+        }
+        if self.hit().is_some() {
+            return;
+        }
+        if !self.ctrl {
+            self.zoom(steps);
+            return;
+        }
+        let Some(pic) = &self.pic else { return };
+        if self.drag {
+            return;
+        }
+        let height = if self.turn % 2 == 0 { pic.h } else { pic.w };
+        self.target.scroll(steps, height, self.area().3);
+        self.fit = false;
+        if !self.moving {
+            self.last = Instant::now();
+        }
+        self.moving = true;
+    }
+    fn set_font(&mut self, name: String) {
+        self.canvas.set_font(&name);
+        self.opt.font = name;
+        self.picker = None;
+        self.save();
+    }
+    fn invoke(&mut self, action: Act) -> Result<()> {
+        use Act::*;
+        if self.saving.is_some() {
+            return Ok(());
+        }
+        if let Some(d) = &mut self.destination {
+            match action {
+                ChooseFormat(i) => d.format = i,
+                ChooseFolder(i) => d.folder(i)?,
+                Field(i) => {
+                    d.focus = i;
+                    d.selected = true;
+                }
+                Dismiss => self.destination = None,
+                Confirm => self.export(false)?,
+                Close => self.exit = true,
+                _ => (),
+            }
+            return Ok(());
+        }
+        if self.editor.is_some()
+            && !matches!(
+                action,
+                CancelEdit
+                    | ResetCrop
+                    | Rotate
+                    | TurnLeft
+                    | SaveAs
+                    | Replace
+                    | Min
+                    | Max
+                    | Close
+                    | Dark
+                    | Panel
+            )
+        {
+            return Ok(());
+        }
+        let before = self.output();
+        match action {
+            Open => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("图片", EXT).pick_file() {
+                    self.settings = false;
+                    self.picker = None;
+                    self.load(path)
+                }
+            }
+            Dark | Glass | Reset | Hdr => {
+                match action {
+                    Dark => self.opt.dark = !self.opt.dark,
+                    Glass => self.opt.glass = !self.opt.glass,
+                    Hdr => self.opt.hdr = !self.opt.hdr,
+                    _ => {
+                        self.opt = Options::default();
+                        self.canvas.set_font(&self.opt.font);
+                        self.expanded = false;
+                    }
+                }
+                self.look();
+                self.save();
+                if before != self.output()
+                    && let Some(p) = self.path.clone()
+                {
+                    self.load(p)
+                }
+            }
+            Settings => {
+                self.settings = !self.settings;
+                self.picker = None;
+            }
+            Info => {
+                self.opt.info = !self.opt.info;
+                self.expanded = false;
+                self.save();
+            }
+            Expand => {
+                self.expanded = !self.expanded;
+                self.page = 0;
+            }
+            Page(n) => self.page = n,
+            Tab(appearance) => self.appearance = appearance,
+            Start(mode) => {
+                self.opt.startup = mode;
+
+                self.save();
+            }
+            CenterLock => {
+                self.opt.centered = !self.opt.centered;
+                if self.opt.centered {
+                    self.view.x = 0.;
+                    self.target.x = 0.;
+                }
+                self.save();
+            }
+            ChooseFont => {
+                self.picker = Some(fonts::Picker::new(self.canvas.families()?, &self.opt.font))
+            }
+            FontBack => self.picker = None,
+            Font(index) => {
+                if let Some(name) = self.picker.as_ref().and_then(|p| p.name(index)) {
+                    self.set_font(name.into())
+                }
+            }
+            DefaultFont => self.set_font(DEFAULT_FONT.into()),
+            FontScroll(delta) => {
+                if let Some(p) = &mut self.picker {
+                    p.scroll(delta)
+                }
+            }
+            Full => {
+                self.full = !self.full;
+                self.settings = false;
+                self.picker = None;
+                self.win
+                    .set_fullscreen(self.full.then_some(Fullscreen::Borderless(None)));
+                self.center(true, false)
+            }
+            Min => self.win.set_minimized(true),
+            Max => self.win.set_maximized(!self.win.is_maximized()),
+            Close => self.exit = true,
+            Prev | Next => {
+                if !self.files.is_empty() {
+                    let n = self.files.len();
+                    self.idx = (self.idx + if action == Next { 1 } else { n - 1 }) % n;
+                    self.load(self.files[self.idx].clone());
+                }
+            }
+            Less => self.zoom(-1.),
+            More => self.zoom(1.),
+            Fit | Actual => {
+                self.auto_size = false;
+                self.center(action == Fit, true)
+            }
+            Edit => self.begin_edit(),
+            CancelEdit => {
+                if let Some(e) = self.editor.take() {
+                    self.turn = e.original_turn;
+                    self.center(true, false);
+                }
+            }
+            ResetCrop => {
+                if let Some(e) = &mut self.editor {
+                    e.reset()
+                }
+            }
+            SaveAs | Replace => {
+                self.begin_edit();
+                if action == Replace {
+                    self.export(true)?;
+                } else if let Some(src) = &self.path
+                    && self.editor.is_some()
+                {
+                    self.destination = Some(destination::Destination::new(src));
+                }
+            }
+            Rotate | TurnLeft => {
+                let step = if action == Rotate { 1 } else { -1 };
+                if let Some(editor) = &mut self.editor {
+                    editor.rotate(step);
+                }
+                self.turn = (self.turn + step).rem_euclid(4);
+                self.center(true, false)
+            }
+            Assoc => system::associate()?,
+            Reveal => {
+                if let Some(p) = &self.path {
+                    system::reveal(p)?;
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    fn act(&mut self, action: Act) {
+        if let Err(e) = self.invoke(action) {
+            error(&format!("{e:#}"))
+        }
+    }
+    fn hit(&self) -> Option<&Hit> {
+        self.hits.iter().rev().find(|h| h.0.contains(self.mouse))
+    }
+    fn edge(&self) -> Option<(ResizeDirection, CursorIcon)> {
+        use CursorIcon::*;
+        use ResizeDirection::*;
+        if self.full || self.win.is_maximized() {
+            return None;
+        }
+        let (x, y) = self.mouse;
+        let (w, h) = self.dims;
+        match (x < 5., x > w - 5., y < 5., y > h - 5.) {
+            (true, _, true, _) => Some((NorthWest, NwseResize)),
+            (true, _, _, true) => Some((SouthWest, NeswResize)),
+            (_, true, true, _) => Some((NorthEast, NeswResize)),
+            (_, true, _, true) => Some((SouthEast, NwseResize)),
+            (true, _, _, _) => Some((West, EwResize)),
+            (_, true, _, _) => Some((East, EwResize)),
+            (_, _, true, _) => Some((North, NsResize)),
+            (_, _, _, true) => Some((South, NsResize)),
+            _ => None,
+        }
+    }
+    fn slide(&mut self) {
+        if let Some((i, r)) = self.slide {
+            let v = ((self.mouse.0 - r.0) * 100. / r.2).round().clamp(0., 100.);
+            if i == 5 {
+                self.opt.info_opacity = v;
+                return;
+            }
+            self.opt.params[i] = v;
+            self.look();
+        }
+    }
+    fn press(&mut self) {
+        if let Some((dir, _)) = self.edge() {
+            let _ = self.win.drag_resize_window(dir);
+            return;
+        }
+        if let Some(&Hit(r, action, _)) = self.hit() {
+            if let Act::Slider(i) = action {
+                self.slide = Some((i, r));
+                self.slide()
+            } else {
+                self.act(action)
+            }
+            return;
+        }
+        if self.settings {
+            self.picker = None;
+            self.settings = false;
+            return;
+        }
+        let (x, y) = self.mouse;
+        if self.editor.is_some() && y >= 54. {
+            let frame = self.frame();
+            if let Some(e) = &mut self.editor {
+                e.press(frame, self.view.z, self.mouse);
+            }
+            return;
+        }
+        let double = self.click.take().is_some_and(|(when, (a, b))| {
+            when.elapsed().as_millis() < 380 && (x - a).abs() + (y - b).abs() < 6.
+        });
+        if !double {
+            self.click = Some((Instant::now(), self.mouse))
+        }
+        if y < 54. && !self.full {
+            if double {
+                self.act(Act::Max)
+            } else {
+                let _ = self.win.drag_window();
+            }
+        } else if double {
+            self.auto_size = false;
+            self.center(!self.fit, true)
+        } else if self.pic.is_some() {
+            self.drag = true;
+            self.moving = false;
+            self.spring.reset();
+            self.target = self.view
+        }
+    }
+    fn cursor(&mut self, x: f32, y: f32) {
+        let old = self.mouse;
+        self.mouse = (x, y);
+        self.hovered = Instant::now();
+        if self.drag {
+            self.fit = false;
+            self.view.drag(x - old.0, y - old.1, self.opt.centered);
+            self.target = self.view;
+        }
+        let frame = self.frame();
+        if let Some(e) = &mut self.editor {
+            e.update(frame, self.view.z, self.mouse);
+        }
+        self.slide();
+        let icon = if self.saving.is_some() {
+            CursorIcon::Wait
+        } else if self.drag {
+            CursorIcon::Grabbing
+        } else if let Some((_, c)) = self.edge() {
+            c
+        } else if let Some(hit) = self.hit() {
+            if hit.1 == Act::Panel {
+                CursorIcon::Default
+            } else {
+                CursorIcon::Hand
+            }
+        } else if let Some(editor) = &self.editor {
+            editor.cursor(frame, self.view.z, self.mouse)
+        } else if self.pic.is_some() && self.area().contains((x, y)) {
+            CursorIcon::Grab
+        } else {
+            CursorIcon::Default
+        };
+        self.win.set_cursor_icon(icon);
+    }
+    fn key(&mut self, key: KeyCode, text: Option<&str>) {
+        use Act::*;
+        use KeyCode::*;
+        if let Some(d) = &mut self.destination {
+            match key {
+                Enter | NumpadEnter => self.act(Confirm),
+                Escape => self.act(Dismiss),
+                _ => d.key(key, self.ctrl, text),
+            }
+            return;
+        }
+        if let Some(p) = &mut self.picker {
+            match key {
+                Escape => self.picker = None,
+                Enter | NumpadEnter => {
+                    let i = p.selected;
+                    self.act(Font(i))
+                }
+                ArrowUp => p.navigate(-1),
+                ArrowDown => p.navigate(1),
+                PageUp => p.navigate(-(fonts::VISIBLE as isize)),
+                PageDown => p.navigate(fonts::VISIBLE as isize),
+                Backspace => {
+                    p.query.pop();
+                    p.filter()
+                }
+                _ => {
+                    if let Some(s) = text
+                        && !s.chars().any(char::is_control)
+                        && p.query.len() < 64
+                    {
+                        p.query.push_str(s);
+                        p.filter()
+                    }
+                }
+            }
+            return;
+        }
+        let action = match key {
+            KeyO => Act::Open,
+            KeyS if self.ctrl => SaveAs,
+            KeyE | KeyC => Edit,
+            Escape if self.editor.is_some() => CancelEdit,
+            Enter if self.editor.is_some() => SaveAs,
+            KeyS => Settings,
+            KeyD => Dark,
+            KeyI => Info,
+            KeyR => Rotate,
+            Digit0 | Space => Fit,
+            Digit1 => Actual,
+            Equal | NumpadAdd => More,
+            Minus | NumpadSubtract => Less,
+            ArrowLeft | PageUp => Prev,
+            ArrowRight | PageDown => Next,
+            F11 => Full,
+            Escape if self.settings => Settings,
+            Escape if self.expanded => Expand,
+            Escape if self.full => Full,
+            Escape => Act::Close,
+            _ => return,
+        };
+        self.act(action);
+    }
+    fn draw(&mut self, snap: Option<&Path>) -> Result<()> {
+        let size = self.win.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(());
+        }
+        let dpi = self.win.scale_factor() as f32;
+        self.canvas.begin(size.width, size.height, dpi)?;
+        let dims = (size.width as f32 / dpi, size.height as f32 / dpi);
+        if self.dims != dims {
+            self.dims = dims;
+            if self.fit {
+                self.center(true, false)
+            }
+        }
+        if self.moving {
+            let dt = self.last.elapsed().as_secs_f32().clamp(0.0001, 0.1);
+            self.last = Instant::now();
+            self.moving = self.spring.step(&mut self.view, self.target, dt)
+        }
+        if self.opt.centered {
+            self.view.x = 0.;
+            self.target.x = 0.;
+        }
+        self.hits = ui::paint(self);
+        self.canvas.end(snap)
+    }
+}
+fn error(msg: &str) {
+    rfd::MessageDialog::new()
+        .set_title("GlassImage")
+        .set_level(rfd::MessageLevel::Error)
+        .set_description(msg)
+        .show();
+}
+fn main() {
+    let arg = env::args_os().nth(1);
+    let mode = arg.as_deref().and_then(|a| a.to_str());
+    let result = match mode {
+        Some("--register") => system::enable(true),
+        Some("--unregister") => system::disable(),
+        Some("--uninstall") => system::uninstall(),
+        Some("--diagnose") => run(env::args_os().nth(2).map(PathBuf::from), None),
+        Some("--snapshot") => run(None, env::args_os().nth(2).map(PathBuf::from)),
+        _ => run(arg.clone().map(PathBuf::from), None),
+    };
+    if let Err(e) = result {
+        let msg = format!("{e:#}");
+        if mode == Some("--snapshot") {
+            let _ = fs::write("snapshot-error.log", msg);
+        } else {
+            error(&msg)
+        }
+        std::process::exit(1)
+    }
+}
+fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
+    let events = EventLoopBuilder::<Loaded>::with_user_event().build();
+    let diagnostic = env::args_os().nth(1).is_some_and(|s| s == "--diagnose");
+    let opt: Options = if snap.is_some() || diagnostic {
+        Options::default()
+    } else {
+        fs::read(system::prefs())
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or_default()
+    };
+    let mut builder = WindowBuilder::new()
+        .with_maximized(opt.startup == Startup::Maximized)
+        .with_title("GlassImage")
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_no_redirection_bitmap(true)
+        .with_drag_and_drop(true)
+        .with_visible(false)
+        .with_always_on_top(env::args_os().nth(1).is_some_and(|s| s == "--diagnose"))
+        .with_window_icon(Icon::from_resource(1, None).ok())
+        .with_min_inner_size(LogicalSize::new(640., 490.));
+    let (mut w, mut h) = (1120f64, 740f64);
+    if let Some(m) = events.primary_monitor() {
+        let d = m.scale_factor();
+        let s = m.size().to_logical::<f64>(d);
+        w = w.min(s.width - 42.);
+        h = h.min(s.height - 86.);
+        builder = builder.with_position(PhysicalPosition::new(
+            m.position().x + ((s.width - w) * d / 2.) as i32,
+            m.position().y + ((s.height - h) * d / 2.) as i32 - 12,
+        ));
+    }
+    let win = builder
+        .with_inner_size(LogicalSize::new(w, h))
+        .build(&events)?;
+    let hwnd = win.hwnd();
+    let mut canvas = Canvas::new(hwnd).context("无法创建 DirectComposition 浮点渲染层")?;
+    let (peak, white) = draw::display(hwnd);
+    canvas.white = white;
+    let logo = canvas.upload(&glass_codec::load_with_white(
+        include_bytes!("../assets/icon.png"),
+        "png",
+        80.,
+        white,
+    )?)?;
+    let art = canvas.upload(&glass_codec::load_with_white(
+        include_bytes!("../assets/welcome.png"),
+        "png",
+        80.,
+        white,
+    )?)?;
+    let view = View {
+        x: 0.,
+        y: 0.,
+        z: 1.,
+    };
+    let seq = Arc::new(AtomicUsize::new(0));
+    canvas.set_font(&opt.font);
+    let mut app = App {
+        win,
+        canvas,
+        logo,
+        art,
+        opt,
+        seq: seq.clone(),
+        tx: worker(events.create_proxy(), seq),
+        pic: None,
+        loading: false,
+        path: None,
+        files: vec![],
+        idx: 0,
+        details: Default::default(),
+        space: String::new(),
+        dims: (w as f32, h as f32),
+        peak,
+        turn: 0,
+        editor: None,
+        saving: None,
+        destination: None,
+        hdr_image: false,
+        view,
+        target: view,
+        spring: Spring::default(),
+        fit: true,
+        auto_size: true,
+        moving: false,
+        last: Instant::now(),
+        settings: false,
+        expanded: false,
+        page: 0,
+        appearance: false,
+        picker: None,
+        ctrl: false,
+        full: false,
+        running: false,
+        err: None,
+        exit: false,
+        mouse: (-1., -1.),
+        drag: false,
+        slide: None,
+        hits: vec![],
+        hovered: Instant::now(),
+        click: None,
+    };
+    if let Some(out) = snap {
+        app.opt = Options::default();
+        app.opt.glass = false;
+        let flags = env::args().skip(3).collect::<Vec<_>>();
+        if let Some(f) = flags.iter().find_map(|s| s.strip_prefix("--font=")) {
+            app.canvas.set_font(f);
+            app.opt.font = f.into();
+        }
+        app.appearance = flags.iter().any(|f| f == "--appearance");
+        app.settings = app.appearance || flags.iter().any(|f| f == "--settings" || f == "--fonts");
+        if flags.iter().any(|f| f == "--fonts") {
+            app.invoke(Act::ChooseFont)?;
+        }
+        app.opt.info = !flags.iter().any(|f| f == "--hide-info");
+        app.opt.dark = !flags.iter().any(|f| f == "--light");
+        if let Some(p) = flags.iter().find(|f| !f.starts_with("--")) {
+            let path = PathBuf::from(p);
+            app.path = Some(path.clone());
+            app.loaded(Loaded {
+                seq: 0,
+                files: vec![path.clone()],
+                result: read_photo(&path, app.output(), white),
+            });
+            app.expanded = flags.iter().any(|f| f == "--info");
+            app.draw(None)?;
+            app.center(true, false);
+        }
+        if flags.iter().any(|s| s == "--edit") {
+            app.begin_edit();
+            if flags.iter().any(|s| s == "--crop") {
+                let f = app.frame();
+                if let Some(e) = &mut app.editor {
+                    e.press(f, app.view.z, (f.0 + f.2 * 0.14, f.1 + f.3 * 0.15));
+                    e.update(f, app.view.z, (f.0 + f.2 * 0.82, f.1 + f.3 * 0.9));
+                    e.release();
+                }
+            }
+        }
+        if flags.iter().any(|s| s == "--save-as") {
+            app.invoke(Act::SaveAs)?;
+        }
+        app.draw(Some(&out))?;
+        return Ok(());
+    }
+    app.draw(None)?;
+    app.win.set_visible(true);
+    if diagnostic {
+        app.opt = Options::default();
+        app.settings = path.is_none();
+        app.win.set_focus();
+    }
+    if let Some(path) = path {
+        app.load(path)
+    }
+    let start = Instant::now();
+    let mut frames = 0;
+    let mut times = Vec::<f64>::new();
+    let mut stamp = start;
+    app.look();
+    app.win.request_redraw();
+    let mut poll = Instant::now();
+    let mut tooltip = false;
+    let handler = move |event: Event<'_, Loaded>,
+                        _: &tao::event_loop::EventLoopWindowTarget<Loaded>,
+                        flow: &mut ControlFlow| {
+        match event {
+            Event::WindowEvent { event, .. } => {
+                match event {
+                    WindowEvent::CloseRequested => app.exit = app.saving.is_none(),
+                    WindowEvent::DroppedFile(_) if app.editor.is_some() => return,
+                    WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+                        if app.saving.is_some() =>
+                    {
+                        return;
+                    }
+                    WindowEvent::DroppedFile(p) => {
+                        app.settings = false;
+                        app.picker = None;
+                        app.load(p)
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        let p = position.to_logical::<f32>(app.win.scale_factor());
+                        app.cursor(p.x, p.y);
+                        tooltip = false
+                    }
+                    WindowEvent::CursorLeft { .. } if !app.drag && app.slide.is_none() => {
+                        app.mouse = (-1., -1.)
+                    }
+                    WindowEvent::MouseInput {
+                        state: ElementState::Pressed,
+                        button: MouseButton::Left,
+                        ..
+                    } => app.press(),
+                    WindowEvent::MouseInput {
+                        state: ElementState::Released,
+                        button: MouseButton::Left,
+                        ..
+                    }
+                    | WindowEvent::Focused(false) => {
+                        if matches!(event, WindowEvent::Focused(false)) {
+                            app.ctrl = false;
+                        }
+                        app.drag = false;
+                        if let Some(e) = &mut app.editor {
+                            e.release();
+                        }
+                        if app.slide.take().is_some() {
+                            app.save()
+                        }
+                    }
+                    WindowEvent::ModifiersChanged(state) => app.ctrl = state.control_key(),
+                    WindowEvent::MouseWheel { delta, .. } => app.wheel(match delta {
+                        MouseScrollDelta::LineDelta(_, n) => n,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / 100.,
+                        _ => 0.,
+                    }),
+                    WindowEvent::KeyboardInput { event, .. }
+                        if event.state == ElementState::Pressed =>
+                    {
+                        app.key(event.physical_key, event.text)
+                    }
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => (),
+                    _ => return,
+                }
+                app.win.request_redraw();
+            }
+            Event::UserEvent(l) => {
+                app.loaded(l);
+                app.win.request_redraw()
+            }
+            Event::RedrawRequested(_) => {
+                if let Err(e) = app.draw(None) {
+                    app.exit = true;
+                    error(&e.to_string())
+                }
+                if diagnostic
+                    && start.elapsed().as_secs_f32() > 1.0
+                    && (app.running || start.elapsed().as_secs() > 5)
+                    && !app.loading
+                {
+                    if frames > 0 {
+                        times.push(stamp.elapsed().as_secs_f64() * 1000.);
+                    }
+                    stamp = Instant::now();
+                    if frames % 25 == 0 {
+                        app.zoom(if frames % 50 == 0 { 2. } else { -2. })
+                    }
+                    frames += 1;
+                    if frames == 151 {
+                        times.sort_by(f64::total_cmp);
+                        app.center(true, false);
+                        // Exercise Ctrl+wheel through the same dispatch as interactive viewing.
+                        let vertical_pan = app.pic.is_some().then(|| {
+                            let z = app.view.z;
+                            app.mouse = (-1., -1.);
+                            app.opt.centered = true;
+                            app.ctrl = true;
+                            app.wheel(-1.);
+                            for _ in 0..60 {
+                                app.spring.step(&mut app.view, app.target, 1. / 60.);
+                            }
+                            let moved = app.view.y < 0. && app.view.z == z && app.view.x == 0.;
+                            app.ctrl = false;
+                            app.center(true, false);
+                            moved
+                        });
+                        let _ = app.draw(Some(Path::new("diagnostic.png")));
+                        let mut cloaked = 0u32;
+                        unsafe {
+                            let _ = DwmGetWindowAttribute(
+                                HWND(hwnd as _),
+                                DWMWA_CLOAKED,
+                                (&raw mut cloaked).cast(),
+                                4,
+                            );
+                        }
+                        let _=fs::write("diagnostic.json",serde_json::json!({
+                            "visible":app.win.is_visible(),"minimized":app.win.is_minimized(),"glass_presents":rf_glass::present_seq(hwnd),
+                            "cloaked":cloaked,
+                            "ctrl_wheel_vertical":vertical_pan,"initial_scale":app.view.z*app.canvas.dpi,
+                            "rf_glass":format!("{:?}",rf_glass::state(hwnd)),"mode":format!("{:?}",rf_glass::capture_mode()),
+                            "peak_nits":app.peak,"sdr_white_nits":app.canvas.white*80.,
+                            "red_max_scrgb":app.canvas.max_readback.get(),"image":app.pic.as_ref().map(|b|(b.w,b.h)),
+                            "color":app.space,"error":app.err,"fps":150000./times.iter().sum::<f64>(),"p95_ms":times[142],"window":app.dims,"dpi":app.canvas.dpi
+                        }).to_string());
+                        app.exit = true;
+                    }
+                }
+            }
+            Event::MainEventsCleared => {
+                let now = Instant::now();
+                if let Some(rx) = &app.saving {
+                    match rx.try_recv() {
+                        Err(mpsc::TryRecvError::Empty) => {
+                            *flow = ControlFlow::WaitUntil(now + Duration::from_millis(25));
+                            return;
+                        }
+                        result => {
+                            app.saving = None;
+                            app.win.set_cursor_icon(CursorIcon::Default);
+                            match result {
+                                Ok(Ok(path)) => app.load(path),
+                                Ok(Err(e)) => error(&format!("保存失败，未替换图片。\n{e:#}")),
+                                Err(_) => error("保存线程已停止"),
+                            }
+                            app.win.request_redraw();
+                        }
+                    }
+                }
+                if now >= poll {
+                    let running = matches!(rf_glass::state(hwnd), rf_glass::GlassState::Running);
+                    if app.running != running
+                        || !running && app.opt.glass && start.elapsed().as_secs() < 10
+                    {
+                        app.running = running;
+                        app.win.request_redraw()
+                    }
+                    let (peak, white) = draw::display(hwnd);
+                    if app.editor.is_none() && (peak != app.peak || white != app.canvas.white) {
+                        app.peak = peak;
+                        app.canvas.white = white;
+                        if let Some(path) = app.path.clone() {
+                            app.load(path)
+                        }
+                        app.win.request_redraw()
+                    }
+                    poll = now
+                        + Duration::from_millis(
+                            if app.opt.glass && !running && start.elapsed().as_secs() < 10 {
+                                500
+                            } else {
+                                2200
+                            },
+                        );
+                }
+                let tip = app.hovered + Duration::from_millis(460);
+                if !tooltip && now >= tip {
+                    tooltip = true;
+                    app.win.request_redraw()
+                }
+                if diagnostic || app.moving {
+                    app.win.request_redraw();
+                    *flow = ControlFlow::Poll
+                } else {
+                    *flow = ControlFlow::WaitUntil(if tooltip { poll } else { poll.min(tip) })
+                }
+            }
+            Event::LoopDestroyed => rf_glass::detach(hwnd),
+            _ => (),
+        }
+        if app.exit {
+            rf_glass::detach(hwnd);
+            *flow = ControlFlow::Exit
+        }
+    };
+    events.run(handler)
+}
+
+#[test]
+fn preferences_upgrade_and_roundtrip() {
+    let mut opt: Options = serde_json::from_str(
+        r#"{"dark":false,"glass":true,"params":[60,61,62,63,64],"hdr":false}"#,
+    )
+    .unwrap();
+    assert!(!opt.dark && opt.glass && !opt.hdr && opt.info && !opt.centered);
+    assert_eq!(opt.params[1], 61.);
+    assert_eq!(opt.font, DEFAULT_FONT);
+    opt.info = false;
+    opt.centered = true;
+    opt.startup = Startup::Maximized;
+    opt.font = "宋体".into();
+    let saved: Options = serde_json::from_slice(&serde_json::to_vec(&opt).unwrap()).unwrap();
+    assert!(saved.centered && !saved.info);
+    assert_eq!(saved.font, "宋体");
+    assert_eq!(saved.startup, Startup::Maximized);
+}

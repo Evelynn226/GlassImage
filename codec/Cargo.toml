@@ -1,0 +1,17 @@
+[package]
+name="glass-codec"
+version="0.1.3"
+edition="2024"
+
+[dependencies]
+image={version="0.25",default-features=false,features=["jpeg","png","webp","gif","bmp","ico","tiff","hdr","exr","tga","pnm","qoi","dds"]}
+avif-decode={path="../vendor/avif-decode"}
+jxl-oxide={version="0.12.6",features=["moxcms"]}
+anyhow="1"
+flate2="1"
+moxcms="0.8"
+rayon="1"
+half={version="2",features=["bytemuck"]}
+bytemuck={version="1",features=["extern_crate_alloc"]}
+heic-decoder="0.1.1"
+

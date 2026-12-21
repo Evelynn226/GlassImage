@@ -85,6 +85,12 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 | 编辑 / 顺时针旋转 | E / R |
 | 另存为 / 返回 | Ctrl + S / Esc |
 
+## 🌟同类轻量Rust重写软件（完善中）
+- 剪贴板 https://github.com/Evelynn226/GlassClip
+- 文本代码编辑器 https://github.com/Evelynn226/GlassNote
+- 解压缩软件 https://github.com/Evelynn226/GlassZip
+- 桌面性能浮窗监控 https://github.com/Evelynn226/GlassPulse
+
 ## 从源码构建
 
 准备 x64 Windows、Rust stable MSVC 1.98 或更新版本、Visual Studio C++ 构建工具和 Windows SDK。首次构建需要联网获取依赖及固定提交的 rf-glass。
@@ -105,8 +111,3 @@ python -X utf8 scripts/release.py
 
 <sub>展示图使用 GlassImage 的界面渲染层和 rf-glass 离屏渲染接口合成，背景与示例插画为原创素材。实际玻璃效果随桌面内容和参数变化。</sub>
 
-## 🌟同类轻量Rust重写软件（完善中）
-剪贴板 https://github.com/Evelynn226/GlassClip
-文本代码编辑器 https://github.com/Evelynn226/GlassNote
-解压缩软件 https://github.com/Evelynn226/GlassZip
-桌面性能浮窗监控 https://github.com/Evelynn226/GlassPulse

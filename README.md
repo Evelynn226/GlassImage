@@ -85,7 +85,7 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 | 编辑 / 顺时针旋转 | E / R |
 | 另存为 / 返回 | Ctrl + S / Esc |
 
-## [庆祝] 同类轻量Rust重写软件（完善中）
+## 🎉同类轻量级Rust重写软件（完善中）
 - 剪贴板 https://github.com/Evelynn226/GlassClip
 - 文本代码编辑器 https://github.com/Evelynn226/GlassNote
 - 解压缩软件 https://github.com/Evelynn226/GlassZip

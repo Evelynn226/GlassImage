@@ -27,6 +27,8 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 我希望做出来的软件足够简洁、足够流畅、足够美观。
 少一些不必要的功能，多一些恰到好处的体验。
 
+🎉新项目已完成，欢迎体验 PDF、MD、EPUB三合一阅读器 https://github.com/Evelynn226/GlassReader
+
 ## 玻璃效果
 
 按 **S** 打开「外观与玻璃」，按 **D** 切换炭黑与浅色主题。玻璃由 [RustyFiles 的 rf-glass](https://github.com/gelenmedya/rustyfiles/tree/ef1bb6a6e28c8a36db47745cf823df3bd2cbafc5/crates/rf-glass) 实时渲染。

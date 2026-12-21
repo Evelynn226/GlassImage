@@ -22,7 +22,7 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 
 适用于 **Windows x64**，建议使用 Windows 11。
 
-1. 准备 Windows x64 安装包 `GlassImage-0.1.3-Setup-x64.exe`。如果仓库的 **Releases** 暂未提供安装包，可以[从源码构建](#从源码构建)。
+1. 准备 Windows x64 安装包 `GlassImage-Setup-x64.exe`。如果仓库的 **Releases** 暂未提供安装包，可以[从源码构建](#从源码构建)。
 2. 运行安装包。程序安装到 `%LOCALAPPDATA%\GlassImage`，无需管理员权限。当前安装包未签名。
 3. 将图片拖入窗口，或在资源管理器中右击图片，选择「用GlassImage打开」。Windows 11 可按 **Shift + F10** 打开经典菜单。
 
@@ -89,7 +89,7 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 - 剪贴板 https://github.com/Evelynn226/GlassClip
 - 文本代码编辑器 https://github.com/Evelynn226/GlassNote
 - 解压缩软件 https://github.com/Evelynn226/GlassZip
-- 桌面性能浮窗监控 https://github.com/Evelynn226/GlassPulse
+- 性能监控浮窗 https://github.com/Evelynn226/GlassPulse
 
 ## 从源码构建
 

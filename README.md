@@ -60,8 +60,6 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 | 设计与高动态范围 | PSD / PSB、TIFF / TIF、Radiance HDR / RGBE、OpenEXR |
 | 其他 | TGA、QOI、DDS、PPM、PBM、PGM、PAM |
 
-动画和多页文件显示首帧或首页。PSD / PSB 读取合成图，保存源文件时请启用「最大兼容性」。JPEG 和 Apple HEIC 的辅助 HDR 增益图暂不应用。详见[格式、色彩与解码限制](docs/guide.zh-CN.md#格式和颜色)。
-
 ### HEIF / HEIC 的 HDR 显示
 
 在 **Windows 设置 → 系统 → 屏幕** 打开 HDR，并在 GlassImage 的「图片浏览」中启用「自动 HDR 输出」。打开图片后，状态栏会标注色彩空间和识别到的 HDR 类型。

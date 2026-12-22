@@ -1,3 +1,5 @@
+pub mod animation;
+mod camera;
 mod heif;
 mod input;
 mod psd;
@@ -8,11 +10,24 @@ pub use input::read_input;
 use rayon::prelude::*;
 use std::io::Cursor;
 
-pub const EXT: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "apng", "bmp", "gif", "webp", "ico", "avif", "heic",
-    "heif", "jxl", "psd", "psb", "tif", "tiff", "hdr", "rgbe", "exr", "tga", "qoi", "dds", "ppm",
-    "pbm", "pgm", "pam",
-];
+macro_rules! formats {
+    ($($raw:literal),+) => {
+        pub const RAW_EXT: &[&str] = &[$($raw),+];
+        pub const EXT: &[&str] = &[
+            "jpg", "jpeg", "jpe", "jfif", "png", "apng", "bmp", "gif", "webp", "ico", "avif", "heic",
+            "heif", "hif", "jxl", "psd", "psb", "tif", "tiff", "hdr", "rgbe", "exr", "tga", "qoi", "dds", "ppm",
+            "pbm", "pgm", "pam", $($raw),+
+        ];
+    };
+}
+formats!(
+    "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "rw2", "orf", "ori", "pef",
+    "dng", "rwl", "raw", "srw", "x3f", "3fr", "fff", "iiq", "mos", "mrw", "dcr", "kdc", "erf",
+    "mef", "mdc", "gpr"
+);
+pub fn is_camera_raw(ext: &str) -> bool {
+    RAW_EXT.iter().any(|s| s.eq_ignore_ascii_case(ext))
+}
 pub const CLSID: &str = "{5139C2BF-5B36-461C-A4C8-108667DF543D}";
 pub const THUMB: &str = "{e357fccd-a995-4576-b01f-234630154e96}";
 pub const MAX_BYTES: u64 = 1024 * 1024 * 1024;
@@ -32,6 +47,7 @@ struct Raw {
     pri: u16,
     trc: u16,
     profile: Option<Vec<u8>>,
+    gain: Option<heif::Gain>,
     hdr: bool,
     label: String,
 }
@@ -44,6 +60,7 @@ impl Raw {
             pri,
             trc,
             profile: None,
+            gain: None,
             hdr: matches!(trc, 16 | 18),
             label: String::new(),
         }
@@ -157,7 +174,10 @@ fn jxl(data: &[u8], limit: usize) -> Result<Raw> {
     raw.hdr |= hdr.is_some();
     Ok(raw)
 }
-fn decode(data: &[u8], ext: &str, limit: usize) -> Result<Raw> {
+fn decode(data: &[u8], ext: &str, limit: usize, with_gain: bool) -> Result<Raw> {
+    if is_camera_raw(ext) {
+        return camera::read(data, limit);
+    }
     if data.starts_with(b"8BPS") {
         return psd::read(data, limit);
     }
@@ -165,7 +185,7 @@ fn decode(data: &[u8], ext: &str, limit: usize) -> Result<Raw> {
         return jxl(data, limit);
     }
     if data.get(4..8) == Some(b"ftyp") {
-        return heif::decode(data, limit);
+        return heif::decode(data, limit, with_gain);
     }
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     if reader.format().is_none() {
@@ -324,7 +344,9 @@ fn apply_icc(raw: &mut Raw) -> Result<Option<String>> {
     raw.rgba = result;
     raw.pri = 1;
     raw.trc = 8;
-    raw.label = "ICC".into();
+    if raw.label.is_empty() {
+        raw.label = "ICC".into();
+    }
     let description = src.description.and_then(|text| match text {
         ProfileText::PlainString(s) => Some(s),
         ProfileText::Description(d) => Some(if d.unicode_string.is_empty() {
@@ -401,7 +423,19 @@ fn convert(mut raw: Raw, peak: f32, white: f32) -> Photo {
             _ => space.into(),
         };
     }
-    let f = |p: &[f32; 4]| {
+    let boost = raw
+        .gain
+        .as_ref()
+        .map(|g| g.weight(peak / (80. * white.max(1.))))
+        .unwrap_or(0.);
+    if let Some(gain) = &raw.gain {
+        if let Some(icc) = &icc_name {
+            raw.label.clone_from(icc);
+        }
+        raw.label.push_str(" · ");
+        raw.label.push_str(gain.name());
+    }
+    let f = |(index, p): (usize, &[f32; 4])| {
         let a = p[3].clamp(0., 1.);
         let mut c = [p[0], p[1], p[2]].map(|v| eotf(v, raw.trc));
         if raw.trc == 18 {
@@ -415,9 +449,17 @@ fn convert(mut raw: Raw, peak: f32, white: f32) -> Photo {
         } else if raw.hdr && raw.trc == 8 {
             c = c.map(|x| x * 203. / 80.)
         }
-        let [r, g, b] = map(gamut(c, raw.pri), raw.hdr, peak);
+        if let Some(gain) = &raw.gain
+            && boost > 0.
         {
-            let gain = if raw.hdr && peak > 80. { a } else { a * white };
+            c = gain
+                .apply(c, index, raw.w as usize, boost)
+                .map(|v| v * white);
+        }
+        let absolute = raw.hdr || boost > 0.;
+        let [r, g, b] = map(gamut(c, raw.pri), absolute, peak);
+        {
+            let gain = if absolute && peak > 80. { a } else { a * white };
             [r * gain, g * gain, b * gain, a]
         }
         .map(|x| {
@@ -429,16 +471,16 @@ fn convert(mut raw: Raw, peak: f32, white: f32) -> Photo {
         })
     };
     let pixels = if raw.rgba.len() > 300000 {
-        raw.rgba.par_iter().map(f).collect()
+        raw.rgba.par_iter().enumerate().map(f).collect()
     } else {
-        raw.rgba.iter().map(f).collect()
+        raw.rgba.iter().enumerate().map(f).collect()
     };
     Photo {
         w: raw.w,
         h: raw.h,
         label: raw.label,
         icc_name,
-        hdr: raw.hdr,
+        hdr: raw.hdr || raw.gain.is_some(),
         pixels,
     }
 }
@@ -447,7 +489,7 @@ pub fn load(data: &[u8], ext: &str, peak: f32) -> Result<Photo> {
 }
 pub fn load_with_white(data: &[u8], ext: &str, peak: f32, white: f32) -> Result<Photo> {
     ensure!(data.len() as u64 <= MAX_BYTES, "文件超过 1 GiB");
-    Ok(convert(decode(data, ext, 100_000_000)?, peak, white))
+    Ok(convert(decode(data, ext, 100_000_000, true)?, peak, white))
 }
 pub fn thumbnail(data: &[u8], edge: u32) -> Result<(u32, u32, Vec<u8>)> {
     ensure!((1..=4096).contains(&edge), "无效尺寸");
@@ -459,7 +501,17 @@ pub fn thumbnail(data: &[u8], edge: u32) -> Result<(u32, u32, Vec<u8>)> {
     } else {
         ""
     };
-    let mut raw = decode(data, hint, 40_000_000)?;
+    let mut raw = if camera::signature(data) {
+        camera::preview(data, 40_000_000).or_else(|_| camera::read(data, 40_000_000))?
+    } else {
+        decode(data, hint, 40_000_000, false).or_else(|e| {
+            if matches!(data.get(..4), Some(b"II*\0" | b"MM\0*")) {
+                camera::read(data, 40_000_000).or(Err(e))
+            } else {
+                Err(e)
+            }
+        })?
+    };
     let scale = (edge as f64 / raw.w.max(raw.h) as f64).min(1.);
     if scale < 1. {
         let w = (raw.w as f64 * scale).round().max(1.) as u32;

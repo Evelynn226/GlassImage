@@ -87,16 +87,7 @@ impl Export {
                 input == Some(fmt) && replaceable(&self.source, false),
                 "此格式请另存为新文件"
             );
-            let animation = match fmt {
-                Format::WebP => {
-                    data.get(12..16) == Some(b"VP8X") && data.get(20).is_some_and(|f| f & 2 != 0)
-                }
-                Format::Png => data
-                    .windows(4)
-                    .take_while(|b| *b != b"IDAT")
-                    .any(|b| b == b"acTL"),
-                _ => false,
-            };
+            let animation = glass_codec::animation::candidate(&data);
             ensure!(!animation, "动图请另存为新文件，以保留原始帧");
         }
         let mut profile = None;

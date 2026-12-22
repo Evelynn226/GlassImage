@@ -94,6 +94,12 @@ fn register(user: &RegKey, exe: &Path, existing: &RegKey, install: bool) -> Resu
         }
     }
     if install {
+        set(
+            user,
+            UN,
+            "InstallLocation",
+            &exe.parent().unwrap().to_string_lossy(),
+        )?;
         set(user, UN, "DisplayName", "GlassImage")?;
         set(user, UN, "DisplayIcon", &icon)?;
         set(user, UN, "DisplayVersion", env!("CARGO_PKG_VERSION"))?;
@@ -189,10 +195,12 @@ pub fn disable() -> Result<()> {
 }
 pub fn uninstall() -> Result<()> {
     let exe = env::current_exe()?;
-    ensure!(
-        exe == home().join("GlassImage.exe"),
-        "请从已安装的程序中卸载"
-    );
+    let dir = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(UN)?
+        .get_value::<String, _>("InstallLocation")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home());
+    ensure!(exe == dir.join("GlassImage.exe"), "请从已安装的程序中卸载");
     if rfd::MessageDialog::new()
         .set_title("卸载 GlassImage")
         .set_description("移除程序、右键菜单与缩略图扩展？将保留个人设置。")
@@ -202,20 +210,19 @@ pub fn uninstall() -> Result<()> {
     {
         return Ok(());
     }
-    let dll = home().join("glass_thumb.dll");
+    let dll = dir.join("glass_thumb.dll");
     if dll.exists() {
         fs::remove_file(dll).map_err(|e| anyhow::anyhow!("请关闭缩略图预览后重试。{e}"))?;
     }
     disable()?;
     for file in ["THIRD-PARTY.txt", "使用说明.md"] {
-        let p = home().join(file);
+        let p = dir.join(file);
         if p.exists() {
             fs::remove_file(p)?;
         }
     }
-    let temp = env::temp_dir().join(format!("GlassImage-remove-{}.exe", std::process::id()));
-    fs::rename(exe, &temp)?;
-    let _ = fs::remove_file(temp);
+    self_replace::self_delete()?;
+    let _ = fs::remove_dir(&dir);
     Ok(())
 }
 #[test]
@@ -231,6 +238,12 @@ fn registration_roundtrip() {
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("glass_thumb.dll"), []).unwrap();
     register(&root, &dir.join(exe.file_name().unwrap()), &cls, true).unwrap();
+    let location: String = root
+        .open_subkey(UN)
+        .unwrap()
+        .get_value("InstallLocation")
+        .unwrap();
+    assert_eq!(PathBuf::from(location), dir);
     let count = root
         .open_subkey(format!(r"{CAP}\FileAssociations"))
         .unwrap()

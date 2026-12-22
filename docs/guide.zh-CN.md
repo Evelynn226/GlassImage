@@ -1,8 +1,19 @@
-# GlassImage 0.1.3
+# GlassImage 0.2.0
 
-Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图片和界面绘制在独立的 FP16 合成层，玻璃背景使用 [RustyFiles rf-glass](https://github.com/gelenmedya/rustyfiles/tree/ef1bb6a6e28c8a36db47745cf823df3bd2cbafc5/crates/rf-glass)。
+Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图片和界面绘制在独立的 FP16 合成层，玻璃背景使用 [RustyFiles rf-glass](https://github.com/gelenmedya/rustyfiles/tree/ee3d5d1fde5d259fd787820e1b62669b80d6f0e1/crates/rf-glass)。
 
 ## 本版更新
+
+- 按 S 打开「关于」，查看版本、访问 [GitHub 主页](https://github.com/Evelynn226/GlassImage) 或点击「检查更新」。发现新版后点击「浏览器下载新版」，在发布页的 Assets 区域下载对应的安装包。手动检查只查询正式版本，不上传照片、不自动安装。同版本重新打包请从[发布页](https://github.com/Evelynn226/GlassImage/releases/latest)手动下载。
+- HEIF、HEIC、HIF 照片支持原生 PQ、HLG，以及 Apple 和兼容 ISO 21496-1 增益图。打开 Windows HDR 及「图片浏览 → 自动 HDR 输出」可查看高光。使用 SDR 输出时，带增益图的 SDR 主图按原亮度显示。
+- 在「关于」中可选装微软 [原始图像扩展](https://apps.microsoft.com/detail/9NCTDW2W1BH8)。打开 CR2、CR3、NEF、ARW、RAF、ORF、RW2、DNG、PEF、X3F 等相机文件时优先用 Windows 解码器。无法解码时尝试内嵌预览，状态栏标注来源。机型和压缩格式会影响可用性。RAW 不可直接替换，另存副本时使用实际解码或预览的尺寸。
+
+- 移除窗口左下角的玻璃状态图标和文字。更新至 rf-glass 1.3.3，启动时先完成最大化和首帧绘制，再显示窗口。玻璃捕获超时或失败时先显示纯色背景。
+- GIF、动态 WebP 和 APNG 按帧间隔与循环次数自动播放，最短帧间隔 10 毫秒。缩放、平移和查看旋转时继续播放，最小化或进入编辑时暂停。编辑使用静态首图，动图只能另存为单张图片。
+- 「设置 → 图片浏览 → 记住上次窗口位置和显示器」默认开启。常规模式恢复上次大小、位置和最大化状态。选「最大化」或「跟随图片」时仍沿用上次显示器，大小由所选模式决定。关闭记忆或原显示器不可用时从主屏打开。这里的显示器指物理屏幕，不切换 Windows 虚拟桌面。
+- 安装包支持输入安装路径或浏览文件夹。升级时默认沿用原目录，改变路径会将系统集成指向新位置，保留旧目录。个人设置和窗口位置分别保存在 %LOCALAPPDATA% 下 GlassImage 文件夹内的 appearance.json 和 window.json。
+
+## 0.1.3 的改进
 
 - 文字先在标准亮度下绘制灰度蒙版，再由 scRGB 层按屏幕白电平上色，使用半粗体和物理像素对齐。工具栏图标使用加粗的矢量轮廓。
 - 打开或切换图片时，小图以 100% 显示，每个图像像素对应一个屏幕物理像素。超出可用查看区的图片等比缩小。按 0 可以主动放大小图填满查看区，按 1 回到实际像素。
@@ -26,13 +37,13 @@ Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图
 ## 0.1.1 的改进
 
 - 兼容末尾 mdat 数据块长度写为 0 的 AVIF 文件，保留 10 位 PQ 和 BT.2020 色彩信息。
-- 内置 Rust HEVC 静态图解码器，支持 HEIC、HEIF 的主图、网格拼接、容器旋转、透明通道和 ICC，无需单独安装 HEVC 扩展。带辅助增益图的照片显示基础主图。
+- 内置 Rust HEVC 静态图解码器，支持 HEIC、HEIF 的主图、网格拼接、容器旋转、透明通道和 ICC，无需单独安装 HEVC 扩展。0.2.0 新增了兼容增益图的高光恢复。
 - 滚轮、工具栏和键盘都围绕查看区中心缩放。每格从 1.20 倍改为 1.10 倍，采用带阻尼的弹簧动画。拖动平移后继续缩放时，中心像素保持不动。
 - 从旧版升级时退出查看器并运行新安装包即可，保留现有外观参数。
 
 ## 安装与系统集成
 
-1. 运行 `GlassImage-0.1.3-Setup-x64.exe` 并确认安装。安装目录为 `%LOCALAPPDATA%\GlassImage`，无需管理员权限。此安装程序没有数字签名。
+1. 运行 `GlassImage-0.2.0-Setup-x64.exe` 并确认安装。首次安装默认目录为 `%LOCALAPPDATA%\GlassImage`，无需管理员权限。此安装程序没有数字签名。
 2. 可从开始菜单打开，也可以右击图片选择“用GlassImage打开”。Windows 11 的经典菜单在“显示更多选项”内，也可按 Shift+F10。
 3. 点击右上角齿轮 → “一键关联全部格式”。程序向 Windows 注册所有支持的扩展名并打开默认应用设置。在系统页面确认希望设为默认的格式。不同 Windows 版本可能需要逐项确认，程序不写入受保护的 UserChoice。
 4. 缩略图使用 64 位 COM 扩展，在未配置其他处理器的扩展名上注册。资源管理器请使用中、大或超大图标，关闭“始终显示图标，从不显示缩略图”。系统可能会缓存此前的缩略图结果。仅支持调用 Windows Shell 缩略图接口的文件管理器。
@@ -61,11 +72,12 @@ Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图
 
 ## 格式和颜色
 
-- 支持 JPG、JPEG、JPE、JFIF、PNG、APNG、BMP、GIF、WebP、ICO、AVIF、HEIC、HEIF、JXL、PSD、PSB、TIF、TIFF、HDR、RGBE、EXR、TGA、QOI、DDS、PPM、PBM、PGM、PAM。动画或多页文件显示首帧或首页。DDS、TIFF 的编码以 image 解码器支持的子集为准。
+- 支持 JPG、JPEG、JPE、JFIF、PNG、APNG、BMP、GIF、WebP、ICO、AVIF、HEIC、HEIF、HIF、JXL、PSD、PSB、TIF、TIFF、HDR、RGBE、EXR、TGA、QOI、DDS、PPM、PBM、PGM、PAM。GIF、动态 WebP、APNG 支持播放，其他动画或多页文件显示首帧或首页。DDS、TIFF 的编码以 image 解码器支持的子集为准。
 - Photoshop 使用文档合成图，支持灰度、RGB、近似 CMYK，8/16/32 位，原始、PackBits RLE、ZIP 及 ZIP 预测。请保存时启用“最大兼容性”。不合成独立图层。通过随机访问跳过图层数据。
 - 主程序最多读取 1 GiB 有效数据、1 亿像素，缩略图最多 256 MiB、4000 万像素。PSD/PSB 跳过的图层数据不计入读取上限，图像资源区上限为 64 MiB。大图需要足够内存和显存。
 - 支持常见 RGB ICC、EXIF 方向、Display P3、BT.2020、PQ 和 HLG。通过 Direct2D 与 DirectComposition 输出线性 scRGB，Windows HDR 显示器按 DXGI 报告的峰值压缩高光，SDR 图片按 Windows 的 SDR 白电平显示。SDR 屏幕或关闭自动 HDR 时使用亮度压缩与色域映射。
-- 无绝对亮度元数据的场景线性 HDR/EXR 以 1.0 对应 203 nit 处理。HLG 以 1000 nit 参考显示器换算。EXR 可识别常见 BT.2020、P3-D65 和 ACEScg 色度，其他未识别的原色按 sRGB 处理。JPEG 和 Apple HEIC 的辅助 HDR 增益图、复杂 AVIF 派生图、专色和印刷打样不在本版支持范围。
+- Apple 增益图需要有效的版本与亮度元数据。ISO 支持 SDR 主图配单段 tmap 元数据，包含单通道增益或基色空间中的三通道增益。缺失或不兼容时显示主图。
+- 无绝对亮度元数据的场景线性 HDR/EXR 以 1.0 对应 203 nit 处理。HLG 以 1000 nit 参考显示器换算。EXR 可识别常见 BT.2020、P3-D65 和 ACEScg 色度，其他未识别的原色按 sRGB 处理。JPEG 的辅助 HDR 增益图、复杂 AVIF 派生图、专色和印刷打样不在本版支持范围。
 
 ## 构建
 
@@ -82,6 +94,6 @@ python -X utf8 scripts/release.py
 
 ## 诊断
 
-`GlassImage.exe --diagnose "图片路径"` 启动短暂的置顶诊断窗口，执行缩放，写入当前目录的 diagnostic.json 和 diagnostic.png。计时包含 150 个连续呈现间隔，画面为应用自己的绘图层，不包含实时桌面。数值表示渲染提交速度和浮点缓冲区读数，无法代替屏幕实测亮度或校色仪测量。
+`GlassImage.exe --diagnose "图片路径"` 可在末尾加 --maximized 测试最大化启动。命令会启动短暂的置顶诊断窗口，执行缩放，写入当前目录的 diagnostic.json 和 diagnostic.png。计时包含 150 个连续呈现间隔，画面为应用自己的绘图层，不包含实时桌面。数值表示渲染提交速度和浮点缓冲区读数，无法代替屏幕实测亮度或校色仪测量。
 
 `GlassImage.exe --snapshot preview.png --settings` 导出关闭玻璃的设置页，可附加图片路径、`--light`、`--info`（展开拍摄信息）、`--hide-info`、`--appearance` 或 `--fonts`。可用 `--edit --crop` 预览裁切工具、`--save-as` 预览另存面板，用 `--font=字体名称` 指定预览字体。诊断截图可能包含个人信息。

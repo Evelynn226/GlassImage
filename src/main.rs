@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod animation;
 mod destination;
 mod draw;
 mod edit;
@@ -7,6 +8,7 @@ mod metadata;
 mod save;
 mod system;
 mod ui;
+mod update;
 mod windowing;
 mod zoom;
 use anyhow::{Context, Result};
@@ -49,6 +51,7 @@ struct Options {
     info_opacity: f32,
     centered: bool,
     startup: Startup,
+    remember: bool,
     font: String,
 }
 impl Default for Options {
@@ -62,6 +65,7 @@ impl Default for Options {
             info_opacity: 74.,
             centered: false,
             startup: Startup::Normal,
+            remember: true,
             font: DEFAULT_FONT.into(),
         }
     }
@@ -73,10 +77,15 @@ struct Job {
     peak: f32,
     white: f32,
 }
+struct Picture {
+    photo: Photo,
+    details: metadata::Details,
+    animation: Option<Vec<u8>>,
+}
 struct Loaded {
     seq: usize,
     files: Vec<PathBuf>,
-    result: Result<(Photo, metadata::Details)>,
+    result: Result<Picture>,
 }
 fn extension(p: &Path) -> String {
     p.extension()
@@ -95,12 +104,13 @@ fn read_source(path: &Path) -> Result<(Vec<u8>, fs::Metadata)> {
     })?;
     Ok((data, file_info))
 }
-fn read_photo(path: &Path, peak: f32, white: f32) -> Result<(Photo, metadata::Details)> {
+fn read_photo(path: &Path, peak: f32, white: f32) -> Result<Picture> {
     let (data, file_info) = read_source(path)?;
-    Ok((
-        glass_codec::load_with_white(&data, &extension(path), peak, white)?,
-        metadata::read(&data, &file_info),
-    ))
+    Ok(Picture {
+        photo: glass_codec::load_with_white(&data, &extension(path), peak, white)?,
+        details: metadata::read(&data, &file_info),
+        animation: glass_codec::animation::candidate(&data).then_some(data),
+    })
 }
 fn worker(proxy: EventLoopProxy<Loaded>, seq: Arc<AtomicUsize>) -> mpsc::Sender<Job> {
     let (tx, rx) = mpsc::channel::<Job>();
@@ -147,9 +157,10 @@ fn worker(proxy: EventLoopProxy<Loaded>, seq: Arc<AtomicUsize>) -> mpsc::Sender<
 struct App {
     canvas: Canvas,
     win: Window,
-    art: Bitmap,
+    art: Option<Bitmap>,
     logo: Bitmap,
     pic: Option<Bitmap>,
+    playback: Option<animation::Playback>,
     opt: Options,
     tx: mpsc::Sender<Job>,
     seq: Arc<AtomicUsize>,
@@ -173,13 +184,15 @@ struct App {
     moving: bool,
     last: Instant,
     settings: bool,
-    appearance: bool,
+    tab: ui::PageTab,
+    update: update::Check,
     picker: Option<fonts::Picker>,
     expanded: bool,
     page: usize,
     ctrl: bool,
     full: bool,
     running: bool,
+    glass_check: Instant,
     loading: bool,
     err: Option<String>,
     exit: bool,
@@ -212,60 +225,12 @@ impl App {
             format!("{:.0} KB", self.details.bytes as f32 / 1024.)
         }
     }
-    fn glass_status(&self) -> String {
-        if !self.opt.glass {
-            "玻璃已关闭".into()
-        } else if self.running {
-            "rf-glass".into()
-        } else if matches!(
-            rf_glass::state(self.win.hwnd()),
-            rf_glass::GlassState::Failed(_)
-        ) {
-            "玻璃不可用 · 纯色".into()
-        } else {
-            "rf-glass · 启动中".into()
-        }
-    }
     fn look(&mut self) {
-        let hwnd = self.win.hwnd();
-        let dark = self.opt.dark;
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                HWND(hwnd as _),
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&i32::from(dark) as *const i32).cast(),
-                4,
-            );
-            let _ = DwmSetWindowAttribute(
-                HWND(hwnd as _),
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&DWMWCP_ROUND as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
-                4,
-            );
-        }
+        self.glass_check = Instant::now();
         if !self.opt.glass {
-            rf_glass::detach(hwnd);
             self.running = false;
-            return;
         }
-        let [frost, tint, refraction, saturation, _] = self.opt.params;
-        rf_glass::set_look(
-            rf_glass::LookParams {
-                frost,
-                tint,
-                refraction,
-                saturation,
-            }
-            .clamped(),
-        );
-        match rf_glass::state(hwnd) {
-            rf_glass::GlassState::Running | rf_glass::GlassState::Starting => {
-                rf_glass::set_dark(hwnd, dark)
-            }
-            _ => {
-                rf_glass::attach(hwnd, dark);
-            }
-        }
+        apply_look(self.win.hwnd(), &self.opt);
     }
     fn save(&self) {
         if fs::create_dir_all(system::home()).is_ok()
@@ -282,6 +247,7 @@ impl App {
         self.path = Some(path.clone());
         self.loading = true;
         self.pic = None;
+        self.playback = None;
         self.editor = None;
         self.err = None;
         self.page = 0;
@@ -310,23 +276,33 @@ impl App {
             .iter()
             .position(|p| Some(p) == self.path.as_ref())
             .unwrap_or(0);
-        match l.result.and_then(|(photo, details)| {
-            self.details = details;
-            self.hdr_image = photo.hdr;
-            self.space = if photo.hdr {
-                format!(
-                    "{} · HDR{}",
-                    photo.label,
-                    if self.output() > 80. { "" } else { " → SDR" }
-                )
-            } else {
-                match &photo.icc_name {
-                    Some(name) => format!("{} · {name}", photo.label),
-                    None => photo.label.clone(),
-                }
-            };
-            self.canvas.upload(&photo)
-        }) {
+        match l.result.and_then(
+            |Picture {
+                 photo,
+                 details,
+                 animation,
+             }| {
+                self.details = details;
+                self.hdr_image = photo.hdr;
+                self.space = if photo.hdr {
+                    format!(
+                        "{} · HDR{}",
+                        photo.label,
+                        if self.output() > 80. { "" } else { " → SDR" }
+                    )
+                } else {
+                    match &photo.icc_name {
+                        Some(name) => format!("{} · {name}", photo.label),
+                        None => photo.label.clone(),
+                    }
+                };
+                let bitmap = self.canvas.upload(&photo)?;
+                self.playback = animation.and_then(|data| {
+                    animation::Playback::start(data, self.output(), self.canvas.white)
+                });
+                Ok(bitmap)
+            },
+        ) {
             Ok(b) => {
                 if self.opt.startup == Startup::Image && !self.full {
                     windowing::follow(&self.win, (b.w, b.h));
@@ -521,7 +497,11 @@ impl App {
         let before = self.output();
         match action {
             Open => {
-                if let Some(path) = rfd::FileDialog::new().add_filter("图片", EXT).pick_file() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("图片", EXT)
+                    .add_filter("相机 RAW", glass_codec::RAW_EXT)
+                    .pick_file()
+                {
                     self.settings = false;
                     self.picker = None;
                     self.load(path)
@@ -560,11 +540,25 @@ impl App {
                 self.page = 0;
             }
             Page(n) => self.page = n,
-            Tab(appearance) => self.appearance = appearance,
+            Tab(tab) => self.tab = tab,
+            Homepage => update::browse(update::HOME)?,
+            Download => update::browse(update::RELEASES)?,
+            RawStore => update::browse(update::RAW_STORE)?,
+            CheckUpdate => self.update.start()?,
             Start(mode) => {
                 self.opt.startup = mode;
+                if mode == Startup::Normal && self.opt.remember && self.win.is_maximized() {
+                    self.win.set_maximized(false);
+                }
 
                 self.save();
+            }
+            Remember => {
+                self.opt.remember = !self.opt.remember;
+                self.save();
+                if self.opt.remember {
+                    windowing::save(&self.win);
+                }
             }
             CenterLock => {
                 self.opt.centered = !self.opt.centered;
@@ -866,6 +860,46 @@ impl App {
         self.canvas.end(snap)
     }
 }
+fn apply_look(hwnd: isize, opt: &Options) {
+    let dark = opt.dark;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            HWND(hwnd as _),
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&i32::from(dark) as *const i32).cast(),
+            4,
+        );
+        let _ = DwmSetWindowAttribute(
+            HWND(hwnd as _),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&DWMWCP_ROUND as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            4,
+        );
+    }
+    if !opt.glass {
+        rf_glass::detach(hwnd);
+        return;
+    }
+    let [frost, tint, refraction, saturation, _] = opt.params;
+    rf_glass::set_look(
+        rf_glass::LookParams {
+            frost,
+            tint,
+            refraction,
+            saturation,
+        }
+        .clamped(),
+    );
+    match rf_glass::state(hwnd) {
+        rf_glass::GlassState::Running | rf_glass::GlassState::Starting => {
+            rf_glass::set_dark(hwnd, dark)
+        }
+        _ => {
+            rf_glass::attach(hwnd, dark);
+        }
+    }
+}
+
 fn error(msg: &str) {
     rfd::MessageDialog::new()
         .set_title("GlassImage")
@@ -895,9 +929,11 @@ fn main() {
     }
 }
 fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
+    let start = Instant::now();
     let events = EventLoopBuilder::<Loaded>::with_user_event().build();
     let diagnostic = env::args_os().nth(1).is_some_and(|s| s == "--diagnose");
-    let opt: Options = if snap.is_some() || diagnostic {
+    let automated = diagnostic || snap.is_some();
+    let mut opt: Options = if automated {
         Options::default()
     } else {
         fs::read(system::prefs())
@@ -905,8 +941,10 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
             .and_then(|s| serde_json::from_slice(&s).ok())
             .unwrap_or_default()
     };
+    if diagnostic && env::args_os().nth(3).is_some_and(|a| a == "--maximized") {
+        opt.startup = Startup::Maximized;
+    }
     let mut builder = WindowBuilder::new()
-        .with_maximized(opt.startup == Startup::Maximized)
         .with_title("GlassImage")
         .with_decorations(false)
         .with_transparent(true)
@@ -917,20 +955,43 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
         .with_window_icon(Icon::from_resource(1, None).ok())
         .with_min_inner_size(LogicalSize::new(640., 490.));
     let (mut w, mut h) = (1120f64, 740f64);
-    if let Some(m) = events.primary_monitor() {
-        let d = m.scale_factor();
-        let s = m.size().to_logical::<f64>(d);
-        w = w.min(s.width - 42.);
-        h = h.min(s.height - 86.);
-        builder = builder.with_position(PhysicalPosition::new(
-            m.position().x + ((s.width - w) * d / 2.) as i32,
-            m.position().y + ((s.height - h) * d / 2.) as i32 - 12,
-        ));
+    let mut maximize = opt.startup == Startup::Maximized;
+    let bounds = events.primary_monitor().and_then(|m| {
+        windowing::restore(m, events.available_monitors(), opt.remember && !automated)
+    });
+    if let Some((x, y, width, height, was_maximized)) = bounds {
+        (w, h) = (width, height);
+        maximize |= opt.startup == Startup::Normal && was_maximized;
+        builder = builder.with_position(PhysicalPosition::new(x, y));
     }
     let win = builder
         .with_inner_size(LogicalSize::new(w, h))
         .build(&events)?;
+    if !automated && let Some((x, y, width, height, _)) = bounds {
+        windowing::set_bounds(&win, x, y, width, height)?;
+    }
     let hwnd = win.hwnd();
+    // Tao applies SW_MAXIMIZE on first show. Keep that transition and the
+    // first swapchain resize hidden, including when glass is disabled.
+    let mut opening = snap.is_none() && windowing::cloak(hwnd, true);
+    if opening && opt.glass {
+        rf_glass::set_opening(hwnd, true);
+    }
+    if snap.is_none() {
+        if maximize && !opening {
+            win.set_maximized(true);
+        }
+        win.set_visible(true);
+        // Maximizing a hidden Tao window resets rcNormalPosition to its
+        // initial client size plus the resize frame. Maximize under the cloak.
+        if maximize && opening {
+            win.set_maximized(true);
+        }
+        apply_look(hwnd, &opt);
+        if opt.glass {
+            rf_glass::shown(hwnd);
+        }
+    }
     let mut canvas = Canvas::new(hwnd).context("无法创建 DirectComposition 浮点渲染层")?;
     let (peak, white) = draw::display(hwnd);
     canvas.white = white;
@@ -940,12 +1001,16 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
         80.,
         white,
     )?)?;
-    let art = canvas.upload(&glass_codec::load_with_white(
-        include_bytes!("../assets/welcome.png"),
-        "png",
-        80.,
-        white,
-    )?)?;
+    let art = if path.is_none() {
+        Some(canvas.upload(&glass_codec::load_with_white(
+            include_bytes!("../assets/welcome.png"),
+            "png",
+            80.,
+            white,
+        )?)?)
+    } else {
+        None
+    };
     let view = View {
         x: 0.,
         y: 0.,
@@ -962,6 +1027,7 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
         seq: seq.clone(),
         tx: worker(events.create_proxy(), seq),
         pic: None,
+        playback: None,
         loading: false,
         path: None,
         files: vec![],
@@ -985,11 +1051,13 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
         settings: false,
         expanded: false,
         page: 0,
-        appearance: false,
+        tab: ui::PageTab::View,
+        update: Default::default(),
         picker: None,
         ctrl: false,
         full: false,
         running: false,
+        glass_check: Instant::now(),
         err: None,
         exit: false,
         mouse: (-1., -1.),
@@ -1007,8 +1075,14 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
             app.canvas.set_font(f);
             app.opt.font = f.into();
         }
-        app.appearance = flags.iter().any(|f| f == "--appearance");
-        app.settings = app.appearance || flags.iter().any(|f| f == "--settings" || f == "--fonts");
+        if flags.iter().any(|f| f == "--appearance") {
+            app.tab = ui::PageTab::Look;
+        }
+        if flags.iter().any(|f| f == "--about") {
+            app.tab = ui::PageTab::About;
+        }
+        app.settings = app.tab != ui::PageTab::View
+            || flags.iter().any(|f| f == "--settings" || f == "--fonts");
         if flags.iter().any(|f| f == "--fonts") {
             app.invoke(Act::ChooseFont)?;
         }
@@ -1043,23 +1117,26 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
         app.draw(Some(&out))?;
         return Ok(());
     }
-    app.draw(None)?;
-    app.win.set_visible(true);
     if diagnostic {
-        app.opt = Options::default();
         app.settings = path.is_none();
-        app.win.set_focus();
     }
     if let Some(path) = path {
         app.load(path)
     }
-    let start = Instant::now();
+    if diagnostic {
+        app.win.set_focus();
+    }
+    let shown = Instant::now();
+    let prepared_ms = start.elapsed().as_millis();
+    let mut reveal_ms = None;
+    let mut first_glass_ms = None;
+    let mut reveal_size = None;
     let mut frames = 0;
     let mut times = Vec::<f64>::new();
     let mut stamp = start;
-    app.look();
     app.win.request_redraw();
-    let mut poll = Instant::now();
+    let mut poll = shown + Duration::from_millis(2200);
+    let mut placement_due = None;
     let mut tooltip = false;
     let handler = move |event: Event<'_, Loaded>,
                         _: &tao::event_loop::EventLoopWindowTarget<Loaded>,
@@ -1120,7 +1197,13 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                     {
                         app.key(event.physical_key, event.text)
                     }
-                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => (),
+                    WindowEvent::Resized(_)
+                    | WindowEvent::Moved(_)
+                    | WindowEvent::ScaleFactorChanged { .. } => {
+                        if !automated && !app.full && app.opt.remember {
+                            placement_due = Some(Instant::now() + Duration::from_millis(160));
+                        }
+                    }
                     _ => return,
                 }
                 app.win.request_redraw();
@@ -1133,6 +1216,19 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                 if let Err(e) = app.draw(None) {
                     app.exit = true;
                     error(&e.to_string())
+                }
+                if opening
+                    && (app.running
+                        || !app.opt.glass
+                        || matches!(rf_glass::state(hwnd), rf_glass::GlassState::Failed(_))
+                        || shown.elapsed() >= Duration::from_millis(300))
+                    && (!app.loading || shown.elapsed() >= Duration::from_millis(100))
+                {
+                    rf_glass::set_opening(hwnd, false);
+                    windowing::cloak(hwnd, false);
+                    opening = false;
+                    reveal_ms = Some(start.elapsed().as_millis());
+                    reveal_size = Some(app.dims);
                 }
                 if diagnostic
                     && start.elapsed().as_secs_f32() > 1.0
@@ -1177,7 +1273,8 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                         }
                         let _=fs::write("diagnostic.json",serde_json::json!({
                             "visible":app.win.is_visible(),"minimized":app.win.is_minimized(),"glass_presents":rf_glass::present_seq(hwnd),
-                            "cloaked":cloaked,
+                            "cloaked":cloaked, "prepared_ms":prepared_ms,"reveal_ms":reveal_ms, "glass_ms":first_glass_ms,
+                            "reveal_size":reveal_size,"maximized":app.win.is_maximized(), "animation_frames":app.playback.as_ref().map_or(0,|p|p.frames),
                             "ctrl_wheel_vertical":vertical_pan,"initial_scale":app.view.z*app.canvas.dpi,
                             "rf_glass":format!("{:?}",rf_glass::state(hwnd)),"mode":format!("{:?}",rf_glass::capture_mode()),
                             "peak_nits":app.peak,"sdr_white_nits":app.canvas.white*80.,
@@ -1208,14 +1305,29 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                         }
                     }
                 }
-                if now >= poll {
-                    let running = matches!(rf_glass::state(hwnd), rf_glass::GlassState::Running);
-                    if app.running != running
-                        || !running && app.opt.glass && start.elapsed().as_secs() < 10
-                    {
-                        app.running = running;
-                        app.win.request_redraw()
+                if app.update.poll() {
+                    app.win.request_redraw();
+                }
+                if placement_due.is_some_and(|due| now >= due) {
+                    if app.opt.remember && !app.full {
+                        windowing::save(&app.win);
                     }
+                    placement_due = None;
+                }
+                let running = app.opt.glass
+                    && matches!(rf_glass::state(hwnd), rf_glass::GlassState::Running)
+                    && rf_glass::present_seq(hwnd) > 0;
+                if app.running != running {
+                    app.running = running;
+                    if running {
+                        first_glass_ms.get_or_insert(start.elapsed().as_millis());
+                    }
+                    app.win.request_redraw();
+                }
+                if opening {
+                    app.win.request_redraw();
+                }
+                if now >= poll {
                     let (peak, white) = draw::display(hwnd);
                     if app.editor.is_none() && (peak != app.peak || white != app.canvas.white) {
                         app.peak = peak;
@@ -1225,15 +1337,15 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                         }
                         app.win.request_redraw()
                     }
-                    poll = now
-                        + Duration::from_millis(
-                            if app.opt.glass && !running && start.elapsed().as_secs() < 10 {
-                                500
-                            } else {
-                                2200
-                            },
-                        );
+                    poll = now + Duration::from_millis(2200);
                 }
+                let animation_due = if app.editor.is_none() && !app.win.is_minimized() {
+                    app.playback
+                        .as_mut()
+                        .and_then(|p| p.tick(now, &app.canvas, &app.win))
+                } else {
+                    None
+                };
                 let tip = app.hovered + Duration::from_millis(460);
                 if !tooltip && now >= tip {
                     tooltip = true;
@@ -1243,14 +1355,31 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                     app.win.request_redraw();
                     *flow = ControlFlow::Poll
                 } else {
-                    *flow = ControlFlow::WaitUntil(if tooltip { poll } else { poll.min(tip) })
+                    let mut wake = if tooltip { poll } else { poll.min(tip) };
+                    if matches!(app.update, update::Check::Pending(_)) {
+                        wake = wake.min(now + Duration::from_millis(80));
+                    }
+                    if let Some(due) = placement_due {
+                        wake = wake.min(due);
+                    }
+                    if opening
+                        || (app.opt.glass
+                            && !running
+                            && app.glass_check.elapsed() < Duration::from_secs(3))
+                    {
+                        wake = wake.min(now + Duration::from_millis(8));
+                    }
+                    *flow = ControlFlow::WaitUntil(animation_due.map_or(wake, |due| wake.min(due)))
                 }
             }
             Event::LoopDestroyed => rf_glass::detach(hwnd),
             _ => (),
         }
         if app.exit {
-            rf_glass::detach(hwnd);
+            if !automated && app.opt.remember && !app.full {
+                windowing::save(&app.win);
+            }
+            rf_glass::set_opening(hwnd, false);
             *flow = ControlFlow::Exit
         }
     };
@@ -1263,7 +1392,7 @@ fn preferences_upgrade_and_roundtrip() {
         r#"{"dark":false,"glass":true,"params":[60,61,62,63,64],"hdr":false}"#,
     )
     .unwrap();
-    assert!(!opt.dark && opt.glass && !opt.hdr && opt.info && !opt.centered);
+    assert!(!opt.dark && opt.glass && !opt.hdr && opt.info && !opt.centered && opt.remember);
     assert_eq!(opt.params[1], 61.);
     assert_eq!(opt.font, DEFAULT_FONT);
     opt.info = false;

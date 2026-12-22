@@ -139,6 +139,24 @@ pub struct Bitmap {
     pub h: f32,
     tiles: Vec<(Rect, ID2D1Bitmap1)>,
 }
+impl Bitmap {
+    // Animation decoders return complete canvases. Reuse the GPU tiles
+    // between draw calls, including large tiled animations.
+    pub fn update(&mut self, photo: &Photo) -> Result<()> {
+        anyhow::ensure!(
+            (self.w, self.h) == (photo.w as f32, photo.h as f32)
+                && photo.pixels.len() == photo.w as usize * photo.h as usize,
+            "动画帧尺寸不一致"
+        );
+        for (r, tile) in &self.tiles {
+            let offset = r.1 as usize * photo.w as usize + r.0 as usize;
+            unsafe {
+                tile.CopyFromMemory(None, photo.pixels[offset..].as_ptr().cast(), photo.w * 8)?;
+            }
+        }
+        Ok(())
+    }
+}
 type Masks = HashMap<(String, u8, u8, u32, u32), ID2D1Bitmap1>;
 pub struct Canvas {
     mask_dc: ID2D1DeviceContext,

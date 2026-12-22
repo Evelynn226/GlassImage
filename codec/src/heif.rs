@@ -1,6 +1,9 @@
 //! ISO BMFF dispatch shared by the viewer and the shell provider.
+mod gain;
+mod items;
 use super::{Raw, check};
 use anyhow::{Context, Result, ensure};
+pub(crate) use gain::Gain;
 use std::borrow::Cow;
 
 // ISO/IEC 14496-12: a zero-sized top-level box extends to EOF. avif-parse
@@ -49,7 +52,7 @@ fn normalize(data: &[u8]) -> Result<(Cow<'_, [u8]>, bool)> {
     Ok((Cow::Borrowed(data), hevc && !av1))
 }
 
-pub(super) fn decode(data: &[u8], limit: usize) -> Result<Raw> {
+pub(super) fn decode(data: &[u8], limit: usize, with_gain: bool) -> Result<Raw> {
     let (data, hevc) = normalize(data)?;
     if !hevc {
         return super::avif(&data, limit);
@@ -68,6 +71,7 @@ pub(super) fn decode(data: &[u8], limit: usize) -> Result<Raw> {
     let color = image.color_info.unwrap_or_default();
     let rgba = image.to_rgba16()?;
     let profile = image.metadata.icc_profile.take();
+    let exif = image.metadata.exif.take();
     drop(image);
     let pixels = rgba
         .data
@@ -92,6 +96,9 @@ pub(super) fn decode(data: &[u8], limit: usize) -> Result<Raw> {
         color.transfer_characteristics,
     );
     raw.profile = profile;
+    if with_gain && !raw.hdr {
+        raw.gain = gain::read(&data, exif.as_deref(), (w, h), limit);
+    }
     Ok(raw)
 }
 
@@ -108,7 +115,7 @@ mod tests {
         assert!(!hevc);
         assert_eq!(&*normalized, original.as_slice());
         assert_eq!(&zero[start..start + 4], &[0; 4]);
-        let im = decode(&zero, 128 * 96).unwrap();
+        let im = decode(&zero, 128 * 96, true).unwrap();
         assert!(im.hdr && im.pri == 9 && im.trc == 16);
     }
     #[test]

@@ -2,6 +2,12 @@ use super::*;
 use draw::Rect as R;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PageTab {
+    View,
+    Look,
+    About,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     Open,
     Dark,
@@ -38,8 +44,13 @@ pub enum Act {
     Reveal,
     Expand,
     Page(usize),
-    Tab(bool),
+    Tab(PageTab),
+    CheckUpdate,
+    Homepage,
+    Download,
+    RawStore,
     Start(Startup),
+    Remember,
     CenterLock,
     ChooseFont,
     Font(usize),
@@ -255,7 +266,9 @@ impl Ui<'_> {
             return;
         }
         let k = (area.3 / 440.).min(1.);
-        c.photo(&a.art, (x, y - 82. * k), 314. * k / a.art.w, 0);
+        if let Some(art) = &a.art {
+            c.photo(art, (x, y - 82. * k), 314. * k / art.w, 0);
+        }
         let by = y + 16. * k;
         c.text(
             R(x - 215., by, 430., 40.),
@@ -362,6 +375,7 @@ impl Ui<'_> {
         if a.path
             .as_ref()
             .is_some_and(|p| save::replaceable(p, a.hdr_image))
+            && a.playback.is_none()
         {
             self.button(
                 R(bx + 357., by + 10., 101., 38.),
@@ -532,8 +546,6 @@ impl Ui<'_> {
         let t = &self.t;
         c.fill(R(0., h - 31., w, 1.), 0., t.edge, 0.8);
         c.fill(R(0., h - 30., w, 30.), 0., t.bg, 0.72);
-        c.glyph(R(14., h - 30., 22., 30.), 0xe81e, 14, t.dim);
-        c.text(R(40., h - 30., 170., 30.), &a.glass_status(), 12, 0, t.dim);
         if a.editor.is_some() {
             let note = if a.hdr_image {
                 "导出为 SDR 单张图片，不保留 EXIF"
@@ -711,15 +723,87 @@ impl Ui<'_> {
         self.segment(
             R(x, y + 52., iw, 36.),
             &[
-                (Act::Tab(false), "图片浏览"),
-                (Act::Tab(true), "外观与玻璃"),
+                (Act::Tab(PageTab::View), "图片浏览"),
+                (Act::Tab(PageTab::Look), "外观与玻璃"),
+                (Act::Tab(PageTab::About), "关于"),
             ],
-            Act::Tab(a.appearance),
+            Act::Tab(a.tab),
         );
         let base = y + 98.;
         let footer = y + ph - 63.;
         let gap = (footer - base) / 8.;
-        if !a.appearance {
+        if a.tab == PageTab::About {
+            let by = base + 8.;
+            c.photo(&a.logo, (x + 27., by + 25.), 50. / a.logo.w, 0);
+            c.text(
+                R(x + 65., by, iw - 65., 27.),
+                "GlassImage",
+                20,
+                1,
+                self.t.txt,
+            );
+            c.text(
+                R(x + 65., by + 28., iw - 65., 22.),
+                concat!("版本 ", env!("CARGO_PKG_VERSION"), "    ·    Windows x64"),
+                13,
+                0,
+                self.t.dim,
+            );
+            self.button(
+                R(x, by + 67., iw, 34.),
+                Act::Homepage,
+                "GitHub 主页  ·  Evelynn226 / GlassImage",
+                false,
+            );
+            c.text(
+                R(x, by + 111., iw, 26.),
+                &a.update.status(),
+                13,
+                0,
+                if a.update.available() {
+                    self.t.accent
+                } else {
+                    self.t.dim
+                },
+            );
+            self.button(
+                R(x, by + 146., 147., 36.),
+                Act::CheckUpdate,
+                if matches!(a.update, update::Check::Pending(_)) {
+                    "正在检查…"
+                } else {
+                    "检查更新"
+                },
+                !a.update.available(),
+            );
+            self.button(
+                R(x + 157., by + 146., iw - 157., 36.),
+                Act::Download,
+                if a.update.available() {
+                    "浏览器下载新版"
+                } else {
+                    "打开发布页"
+                },
+                a.update.available(),
+            );
+            c.fill(R(x, by + 193., iw, 1.), 0., self.t.edge, 1.);
+            c.text(R(x, by + 199., iw, 26.), "相机 RAW", 15, 1, self.t.txt);
+            c.text(
+                R(x, by + 225., iw, 23.),
+                "可选微软扩展，支持更多机型和完整解码",
+                13,
+                0,
+                self.t.dim,
+            );
+            self.button(
+                R(x, footer + 8., iw, 38.),
+                Act::RawStore,
+                "获取 RAW 扩展  ·  Microsoft Store",
+                false,
+            );
+            return;
+        }
+        if a.tab == PageTab::View {
             c.text(R(x, base, iw, gap), "打开时的窗口大小", 13, 0, self.t.dim);
             self.segment(
                 R(x, base + gap, iw, 34.),
@@ -731,25 +815,31 @@ impl Ui<'_> {
                 Act::Start(a.opt.startup),
             );
             self.toggle(
-                R(x, base + gap * 2.45, iw, gap),
+                R(x, base + gap * 2.25, iw, gap),
+                Act::Remember,
+                "记住上次窗口位置和显示器",
+                a.opt.remember,
+            );
+            self.toggle(
+                R(x, base + gap * 3.25, iw, gap),
                 Act::Info,
                 "左上角显示图片信息   (I)",
                 a.opt.info,
             );
             self.toggle(
-                R(x, base + gap * 3.65, iw, gap),
+                R(x, base + gap * 4.25, iw, gap),
                 Act::CenterLock,
                 "锁定水平居中",
                 a.opt.centered,
             );
             c.text(
-                R(x, base + gap * 4.65, iw, 22.),
+                R(x, base + gap * 5.18, iw, 22.),
                 "Ctrl + 滚轮上下移动，普通滚轮居中缩放",
                 12,
                 0,
                 self.t.dim,
             );
-            c.fill(R(x, base + gap * 5.75, iw, 1.), 0., self.t.edge, 1.);
+            c.fill(R(x, base + gap * 5.96, iw, 1.), 0., self.t.edge, 1.);
             self.toggle(
                 R(x, base + gap * 6., iw, gap),
                 Act::Hdr,
@@ -989,6 +1079,14 @@ pub fn paint(a: &App) -> Vec<Hit> {
     );
     if let Some(b) = &a.pic {
         c.clip(if a.full { area } else { R(0., 54., w, h - 85.) });
+        let b = if a.editor.is_some() {
+            b
+        } else {
+            a.playback
+                .as_ref()
+                .and_then(|p| p.current.as_ref())
+                .unwrap_or(b)
+        };
         c.photo(b, (x + a.view.x, y + a.view.y), a.view.z, a.turn);
         c.pop();
     } else {

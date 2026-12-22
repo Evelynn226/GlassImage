@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">GlassImage</h1>
 <p align="center">
-  用 Rust 编写的 Windows 图片查看器，支持实时玻璃背景、HDR 显示和轻量编辑。
+  用 Rust 编写的 Windows 图片查看器，支持实时玻璃背景、HDR 照片、相机 RAW 和轻量编辑。
 </p>
 <p align="center">
   <a href="#玻璃效果">玻璃效果</a> ·
@@ -55,11 +55,35 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 | 类别 | 可打开的格式 |
 | --- | --- |
 | 常用图片 | JPEG / JPG / JPE / JFIF、PNG / APNG、WebP、GIF、BMP、ICO |
-| 新型编码 | AVIF、HEIC / HEIF、JPEG XL（JXL） |
+| 新型编码 | AVIF、HEIC / HEIF / HIF、JPEG XL（JXL） |
+| 相机 RAW | CR2 / CR3、NEF、ARW、RAF、RW2、ORF、DNG 等，详见[相机 RAW](#相机-raw) |
 | 设计与高动态范围 | PSD / PSB、TIFF / TIF、Radiance HDR / RGBE、OpenEXR |
 | 其他 | TGA、QOI、DDS、PPM、PBM、PGM、PAM |
 
 动画和多页文件显示首帧或首页。PSD / PSB 读取合成图，保存源文件时请启用「最大兼容性」。JPEG 和 Apple HEIC 的辅助 HDR 增益图暂不应用。详见[格式、色彩与解码限制](docs/guide.zh-CN.md#格式和颜色)。
+
+### HEIF / HEIC 的 HDR 显示
+
+在 **Windows 设置 → 系统 → 屏幕** 打开 HDR，并在 GlassImage 的「图片浏览」中启用「自动 HDR 输出」。打开图片后，状态栏会标注色彩空间和识别到的 HDR 类型。
+
+- 原生 10 位 HEVC 照片支持 PQ、HLG 和 BT.2020。在 SDR 屏幕上自动压缩高光。
+- 对带有效 Apple HDR 增益图或兼容 ISO 21496-1 增益图的 HEIF 照片，按显示器的可用亮度恢复高光。关闭 HDR 时使用 SDR 主图。普通 SDR 照片保留原来的亮度。
+- 增益图需要与主图正确关联，且包含可用的元数据。暂不支持的布局会回退到主图。JPEG 辅助增益图不在此范围内。
+
+### 相机 RAW
+
+**按需安装解码器。** 在「设置 → 关于」点击「获取 RAW 扩展」，或访问微软的 [Raw Image Extension](https://apps.microsoft.com/detail/9NCTDW2W1BH8)。安装后重新打开图片。已有兼容 Windows 解码器时可直接使用，安装包不捆绑相机解码库。
+
+| 品牌或类型 | 可选择的文件扩展名 |
+| --- | --- |
+| 佳能、尼康 | CR2、CR3、CRW、NEF、NRW |
+| 索尼、富士 | ARW、SRF、SR2、RAF |
+| 松下、徕卡、奥林巴斯 / OM SYSTEM | RW2、RWL、RAW、ORF、ORI |
+| 宾得、三星、适马 | PEF、SRW、X3F |
+| 哈苏、飞思、利图 | 3FR、FFF、IIQ、MOS |
+| 柯达、美能达、爱普生、玛米亚及其他 | DCR、KDC、MRW、ERF、MEF、MDC、DNG、GPR |
+
+状态栏显示 **RAW · Windows** 时使用系统解码器。若解码器缺失或机型不支持，GlassImage 会尝试读取相机内嵌的 JPEG 或部分 X3F 预览，并标注 **RAW · 内嵌预览**。预览可能小于传感器分辨率，导出也以实际显示的像素尺寸为准。可用性取决于机型、压缩方式和文件中的预览数据。RAW 仅支持查看和另存副本。
 
 ## 裁切与旋转
 

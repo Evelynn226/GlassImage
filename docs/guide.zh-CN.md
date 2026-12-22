@@ -1,137 +1,99 @@
-# GlassReader 0.3.0 使用指南
+# GlassImage 0.2.0
 
-Windows x64 上的本地阅读器。Rust 负责文件读写、书架、PDF 渲染、OCR、系统集成和玻璃合成，WebView2 负责阅读排版与交互。新书架为空，拖入自己的文档即可开始阅读。默认使用炭黑主题。
+Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图片和界面绘制在独立的 FP16 合成层，玻璃背景使用 [RustyFiles rf-glass](https://github.com/gelenmedya/rustyfiles/tree/ee3d5d1fde5d259fd787820e1b62669b80d6f0e1/crates/rf-glass)。
 
-## 安装和卸载
+## 本版更新
 
-- **安装版**　运行 `GlassReader-0.3.0-Setup-x64.exe`，选择当前用户可写的本地目录，例如 `D:\应用\GlassReader`。文件管理器集成默认勾选，桌面快捷方式可选。可以通过 Windows「设置 → 应用 → 已安装的应用」卸载，书架、阅读进度和设置仍会保留。
-- **便携版**　完整解压到独立目录，保留 `reader_thumbnail.dll` 和 `reader_pdfium.dll`。从便携版迁移到安装版时，先退出旧版，在旧目录运行 `Unregister.cmd`，然后安装到新目录。
-- **默认应用**　安装不会强制替换原来的默认阅读器。需要更改时请在「阅读设置」里选择「设置默认应用」。
+- 按 S 打开「关于」，查看版本、访问 [GitHub 主页](https://github.com/Evelynn226/GlassImage) 或点击「检查更新」。发现新版后点击「浏览器下载新版」，在发布页的 Assets 区域下载对应的安装包。手动检查只查询正式版本，不上传照片、不自动安装。同版本重新打包请从[发布页](https://github.com/Evelynn226/GlassImage/releases/latest)手动下载。
+- HEIF、HEIC、HIF 照片支持原生 PQ、HLG，以及 Apple 和兼容 ISO 21496-1 增益图。打开 Windows HDR 及「图片浏览 → 自动 HDR 输出」可查看高光。使用 SDR 输出时，带增益图的 SDR 主图按原亮度显示。
+- 在「关于」中可选装微软 [原始图像扩展](https://apps.microsoft.com/detail/9NCTDW2W1BH8)。打开 CR2、CR3、NEF、ARW、RAF、ORF、RW2、DNG、PEF、X3F 等相机文件时优先用 Windows 解码器。无法解码时尝试内嵌预览，状态栏标注来源。机型和压缩格式会影响可用性。RAW 不可直接替换，另存副本时使用实际解码或预览的尺寸。
 
-## 打开文件
+- 移除窗口左下角的玻璃状态图标和文字。更新至 rf-glass 1.3.3，启动时先完成最大化和首帧绘制，再显示窗口。玻璃捕获超时或失败时先显示纯色背景。
+- GIF、动态 WebP 和 APNG 按帧间隔与循环次数自动播放，最短帧间隔 10 毫秒。缩放、平移和查看旋转时继续播放，最小化或进入编辑时暂停。编辑使用静态首图，动图只能另存为单张图片。
+- 「设置 → 图片浏览 → 记住上次窗口位置和显示器」默认开启。常规模式恢复上次大小、位置和最大化状态。选「最大化」或「跟随图片」时仍沿用上次显示器，大小由所选模式决定。关闭记忆或原显示器不可用时从主屏打开。这里的显示器指物理屏幕，不切换 Windows 虚拟桌面。
+- 安装包支持输入安装路径或浏览文件夹。升级时默认沿用原目录，改变路径会将系统集成指向新位置，保留旧目录。个人设置和窗口位置分别保存在 %LOCALAPPDATA% 下 GlassImage 文件夹内的 appearance.json 和 window.json。
 
-运行 `GlassReader.exe`。可通过文件选择、从文件管理器拖入窗口、命令行路径打开文档。一次选择或拖入多个文档时，每份文档会有独立的标签。再次从文件管理器打开文档时，最近使用的窗口会接收新标签，在该窗口重复打开同一文件会切回原标签。请以普通用户权限运行，Windows 会阻止从低权限窗口拖入管理员窗口。
+## 0.1.3 的改进
 
-书架、设置、标签和学习笔记位于 %LOCALAPPDATA%\GlassReader。关闭程序时会记录标签顺序和当前文档，重新启动时恢复。后台标签在切换时才加载。可在「阅读设置 → 启动」中关闭此功能。切换标签会保留未保存的 Markdown 编辑，退出前仍需保存文稿。
+- 文字先在标准亮度下绘制灰度蒙版，再由 scRGB 层按屏幕白电平上色，使用半粗体和物理像素对齐。工具栏图标使用加粗的矢量轮廓。
+- 打开或切换图片时，小图以 100% 显示，每个图像像素对应一个屏幕物理像素。超出可用查看区的图片等比缩小。按 0 可以主动放大小图填满查看区，按 1 回到实际像素。
+- 左上角信息卡的摘要和详情宽度分别为 232 和 278 个逻辑像素。默认背景不透明度 74%，在「设置 → 外观与玻璃 → 信息卡浓度」中可从 0 到 100 调整。按 I 隐藏。
+- 工具栏新增「编辑」。按 E 进入后，直接在图上拖出选区，拖动边或角调整范围，在选区内拖动可移动，选区外可重新框选。可左右旋转 90°，已选区域随图旋转。重置裁切框恢复整图，Esc 取消本次编辑。
 
-在标签栏内左右拖动即可排序。把标签向下拖离标签栏，出现「松开以新建窗口」时松手。也可以右键点击标签，选择左右移动或移至新窗口。分离时保留阅读进度与未保存的 Markdown 草稿。如果磁盘上的原稿已变化，先在原窗口另存为。关闭多个窗口后，下次启动恢复最后关闭窗口的标签，窗口布局不会重建。
+### 保存图片
 
-## 快捷键与常用操作
+- Enter 或 Ctrl+S 进入另存为面板，选格式后按 Enter 保存。默认在同目录生成“原名-编辑.png”，点击输入框可更换文件名或粘贴文件夹路径，也可以一键选图片目录或桌面。支持 PNG、JPEG（质量 95，透明区域填白）、无损 WebP、BMP、TIFF。按原图像素导出当前选区，与窗口大小和预览比例无关。导出后自动打开新文件。
+- 对静态 SDR JPEG、PNG、WebP、BMP，可点「替换原图」。确认前不会写入源文件。程序写入同一文件夹中的临时文件，检查源文件和目标文件的大小和修改时间后再替换。覆盖后无法撤销，重要原片建议先另存。
+- 导出单张图像，不保存 EXIF、GPS、图层或动画。照片按读取到的方向校正后再裁切。普通 PNG、JPEG、WebP 间转换尽可能保留嵌入的 ICC，16 位普通 PNG 保存为 PNG 可保留位深。HDR 转换成 SDR 副本，其他专业格式、多页和动画文件按当前合成图或首帧另存。HEIC、AVIF、JXL、TIFF、PSD/PSB 等不提供原格式替换。
 
-| 操作 | 快捷键或入口 |
+## 0.1.2 的改进
+
+- 左上角默认显示图片摘要，按 I、点击工具栏信息按钮或卡片关闭按钮可隐藏。切换图片、全屏或重启后仍记住显示开关。点卡片右上角箭头展开详情，窗口较小时用底部箭头翻页。
+- 在「设置 → 图片浏览」选择常规窗口（默认）、最大化或跟随图片。最大化在下次启动时生效。跟随图片在下一次打开或切换图片时调整窗口，按实际像素显示小图，大图按当前显示器工作区等比缩小。最小查看器尺寸为 640 × 490 逻辑像素。手动最大化和全屏优先。
+- 「锁定水平居中」默认关闭。开启后立即消除左右偏移，拖动及缩放时保持水平居中。按住 Ctrl 滚轮上下查看，向下滚动查看图像下方，按 0 恢复适应窗口。
+- 在「设置 → 外观与玻璃 → 界面字体」中选用系统已安装的字体，支持键入名称搜索、方向键选择、回车应用、Esc 返回。字体选择页可单独恢复默认字体。图标保持系统图标字体。
+- EXIF 支持 JPEG、HEIC、AVIF、PNG、WebP、TIFF 等格式，读取范围为文件前 32 MiB，缺失或不支持的元数据会略过。相机、镜头、曝光、方向、时间及 GPS 等均取自文件。GPS 只在展开时显示，分享截图前可按 I 隐藏。色彩信息中的 ICC 名称来自实际使用的配置文件。图片和拍摄信息仅在本机处理。
+
+## 0.1.1 的改进
+
+- 兼容末尾 mdat 数据块长度写为 0 的 AVIF 文件，保留 10 位 PQ 和 BT.2020 色彩信息。
+- 内置 Rust HEVC 静态图解码器，支持 HEIC、HEIF 的主图、网格拼接、容器旋转、透明通道和 ICC，无需单独安装 HEVC 扩展。0.2.0 新增了兼容增益图的高光恢复。
+- 滚轮、工具栏和键盘都围绕查看区中心缩放。每格从 1.20 倍改为 1.10 倍，采用带阻尼的弹簧动画。拖动平移后继续缩放时，中心像素保持不动。
+- 从旧版升级时退出查看器并运行新安装包即可，保留现有外观参数。
+
+## 安装与系统集成
+
+1. 运行 `GlassImage-0.2.0-Setup-x64.exe` 并确认安装。首次安装默认目录为 `%LOCALAPPDATA%\GlassImage`，无需管理员权限。此安装程序没有数字签名。
+2. 可从开始菜单打开，也可以右击图片选择“用GlassImage打开”。Windows 11 的经典菜单在“显示更多选项”内，也可按 Shift+F10。
+3. 点击右上角齿轮 → “一键关联全部格式”。程序向 Windows 注册所有支持的扩展名并打开默认应用设置。在系统页面确认希望设为默认的格式。不同 Windows 版本可能需要逐项确认，程序不写入受保护的 UserChoice。
+4. 缩略图使用 64 位 COM 扩展，在未配置其他处理器的扩展名上注册。资源管理器请使用中、大或超大图标，关闭“始终显示图标，从不显示缩略图”。系统可能会缓存此前的缩略图结果。仅支持调用 Windows Shell 缩略图接口的文件管理器。
+5. 退出程序后从 Windows 设置 → 应用 → 已安装的应用中卸载。卸载注销扩展并保留个人外观设置。更新或卸载遇到文件占用时请关闭预览窗口，必要时注销并重新登录后重试。
+
+## 使用
+
+| 操作 | 快捷方式 |
 | --- | --- |
-| 打开新标签 | Ctrl+O 或 Ctrl+T |
-| 切换标签 | Ctrl+Tab、Ctrl+Shift+Tab |
-| 左移或右移当前标签 | Ctrl+Shift+Page Up / Page Down |
-| 移至新窗口 | Ctrl+Shift+N |
-| 关闭当前标签 | Ctrl+W 或鼠标中键点击标签 |
-| 全局界面字体 | 阅读设置 → 全局界面字体，同时应用到大标题、菜单和 Markdown 编辑预览 |
-| 搜索书架 | Ctrl+K |
-| 切换页或章节 | ← / →、Page Up / Page Down、滚轮，输入页码或章节号后回车 |
-| 缩放 | Ctrl+滚轮、Ctrl+加减号、Ctrl+0 复位 |
-| 返回书架，保留标签 | 点击「书架」或 Esc |
-| Markdown 保存 / 另存为 | Ctrl+S / Ctrl+Shift+S |
-| 玻璃、明暗主题、动画 | 右上角设置 |
-| EPUB 字体、字号、行高、字间距和 1–3 栏 | 工具栏「排版」 |
-| PDF 文字识别 | 点击 OCR，在原页拖选文字，按 Ctrl+C 复制 |
-| 学习工具 | PDF 工具栏「笔记」 |
-| 检查更新 | 书架或设置中的「关于与更新」 |
+| 打开图片 | Ctrl+O，拖放文件，或命令行传入图片路径 |
+| 以查看区中心缩放，每格 1.10 倍，带轻微回弹 | 鼠标滚轮 |
+| 平移 | 按住左键拖动，Ctrl + 滚轮垂直平移 |
+| 在适应窗口和原始像素之间切换 | 双击 |
+| 上一张、下一张 | ←、→ 或 PageUp、PageDown |
+| 放大、缩小 | +、− |
+| 适应窗口、实际像素 | 0、1 |
+| 顺时针旋转 | R，进入编辑可保存当前方向 |
+| 编辑、另存为、取消 | E 或 C、Ctrl+S、Esc |
+| 显示或隐藏左上角图片信息 | I，展开后可在文件夹中定位 |
+| 深色或浅色 | D |
+| 外观与设置 | S |
+| 全屏 | F11，Esc 退出全屏 |
+| 关闭面板或窗口 | Esc |
 
-默认启动时和运行期间每 24 小时会访问 GitHub 检查更新。可在「阅读设置 → 启动」中关闭自动检查，保留手动检查。发现新版后点击「前往下载」，在默认浏览器中下载安装包。
+设置里可以切换 rf-glass，调整磨砂、着色、折射、饱和度和底色浓度。调低底色浓度能看到更多背景。配置保存在 `%LOCALAPPDATA%\GlassImage\appearance.json`。玻璃使用本地实时桌面捕获，不上传图像。rf-glass 在部分系统上会启用捕获排除，录屏或共享窗口不可见时可以关闭玻璃。捕获不可用时自动使用纯色。
 
-## PDF 与离线文字识别
+## 格式和颜色
 
-点击工具栏「连续」切换逐屏翻页与纵向连续滚动，可同时启用「双页」。连续模式按首页比例分配行高，不同比例的页面会保留空白。放大后可以横向滚动，也可以在阅读设置里单独开启「PDF 深色纸张」。
+- 支持 JPG、JPEG、JPE、JFIF、PNG、APNG、BMP、GIF、WebP、ICO、AVIF、HEIC、HEIF、HIF、JXL、PSD、PSB、TIF、TIFF、HDR、RGBE、EXR、TGA、QOI、DDS、PPM、PBM、PGM、PAM。GIF、动态 WebP、APNG 支持播放，其他动画或多页文件显示首帧或首页。DDS、TIFF 的编码以 image 解码器支持的子集为准。
+- Photoshop 使用文档合成图，支持灰度、RGB、近似 CMYK，8/16/32 位，原始、PackBits RLE、ZIP 及 ZIP 预测。请保存时启用“最大兼容性”。不合成独立图层。通过随机访问跳过图层数据。
+- 主程序最多读取 1 GiB 有效数据、1 亿像素，缩略图最多 256 MiB、4000 万像素。PSD/PSB 跳过的图层数据不计入读取上限，图像资源区上限为 64 MiB。大图需要足够内存和显存。
+- 支持常见 RGB ICC、EXIF 方向、Display P3、BT.2020、PQ 和 HLG。通过 Direct2D 与 DirectComposition 输出线性 scRGB，Windows HDR 显示器按 DXGI 报告的峰值压缩高光，SDR 图片按 Windows 的 SDR 白电平显示。SDR 屏幕或关闭自动 HDR 时使用亮度压缩与色域映射。
+- Apple 增益图需要有效的版本与亮度元数据。ISO 支持 SDR 主图配单段 tmap 元数据，包含单通道增益或基色空间中的三通道增益。缺失或不兼容时显示主图。
+- 无绝对亮度元数据的场景线性 HDR/EXR 以 1.0 对应 203 nit 处理。HLG 以 1000 nit 参考显示器换算。EXR 可识别常见 BT.2020、P3-D65 和 ACEScg 色度，其他未识别的原色按 sRGB 处理。JPEG 的辅助 HDR 增益图、复杂 AVIF 派生图、专色和印刷打样不在本版支持范围。
 
-GlassReader 使用 Windows.Data.Pdf 按需渲染，预读相邻页。放大时先显示缓存预览，再按可见区域分块补充细节。连续滚动由 Chromium 处理。
+## 构建
 
-1. 打开需要识别的 PDF 页面，打开「OCR」，等页面识别完成，拖选需要的文字，点「复制」或按 H 高亮、U 加下划线、S 加删除线、N 写批注。识别使用 Windows.Media.Ocr 离线完成，可能有错字。
-2. 在「笔记」中切换简体中文与 English。选择「纯文本」可以用所选字体阅读识别结果，再次点击可返回原版面。原 PDF 内嵌字体保持不变。
-3. 打开「笔记」，可拖画高亮、下划线、删除线、矩形或椭圆。用「画笔」连续书写，按 Esc 退出。选择「批注」或「文字」再点击页面放置内容。「本页笔记」记录整页心得，可从列表中搜索和编辑。
-4. 切到「选择」，在当前页内拖动已有标注，拖动圆点调整范围或文字框宽度。选中后按方向键微调，按住 Shift 每次移动 10 像素。浮动工具栏可改色、编辑、复制和删除。双击标注或按 Enter，按类型可设置字体、字号、粗体、斜体、线宽和不透明度。
-5. Delete 删除选中的标注，Ctrl+Z 撤销，Ctrl+Y 或 Ctrl+Shift+Z 重做。每个 PDF 标签保留最近 80 步，关闭标签后清空操作历史。可按页码、类型、摘录或笔记内容查找标注，点击列表中的页码定位。
-6. 学习记录按文件路径保存在本机 %LOCALAPPDATA%\GlassReader\annotations.json，不会写回 PDF。移动或重命名原文件后，记录仍与旧路径关联。
-
-## EPUB 排版
-
-点击「排版」，选择系统字体，调整字号、行高、字间距和每屏栏数（1–3 栏）。
-
-支持常见未加密、可重排的 EPUB 2/3，支持目录、章节内锚点和常见位图。列数随可用宽度收窄。为保证本地排版和阅读安全，会重建正文，不执行书内脚本，不保留出版方 CSS 和嵌入字体。不支持 DRM 和固定版式精确还原。每章内容、图像和压缩包设有安全上限。
-
-## Markdown 与本地图片
-
-支持 UTF-8 编码的 `.md` 和 `.markdown` 文件，单文件最大 16 MiB。双栏编辑会同步预览和滚动，关闭双栏可单独阅读。保存保留原有 UTF-8 BOM 与常见 CRLF，检查磁盘内容后在原目录用临时文件替换。关闭含未保存更改的文档时会询问。
-
-在 Markdown 页面拖入一张或多张本地图片，可在当前光标处生成图片引用并预览。同一盘符使用相对路径，不同盘符使用 file:/// 地址。原图保留在原位置，按 Ctrl+S 保存文稿。
-
-预览支持文稿所在目录的相对路径、上级目录、Windows 绝对路径、file:///、图片数据和 HTML img。切换另存为路径后自动更新相对路径的基准目录。支持 PNG、JPEG、WebP、GIF、BMP 和 SVG。本地图片最大 24 MiB，位图最多 4800 万像素。请只打开可信文稿，本地图片可指向其他文件夹。网络 URL 和 UNC 路径不加载。
-
-HTML 图片可以设置宽、高、百分比宽度和段落居中。也支持行内样式中的像素和百分比尺寸。只设宽度时会按原始比例显示，过大的图片受预览区宽度和窗口高度限制。其他行内样式和脚本会被过滤。
-
-~~~markdown
-<p align="center">
-  <img src="assets/icon.png" alt="" width="84">
-</p>
-
-<img src="图片/山林.jpg" width="50%" alt="山林">
-
-![封面](./图片/封面.png)
-![插图](<../旅行照片/山林 01.jpg>)
-![地图](D:/资料/地图.png)
-![示意](file:///D:/资料/示意图.svg)
-~~~
-
-## Windows 集成
-
-**设置默认应用**　可将完整目录放在任意盘符，选择好位置后打开右上角「阅读设置 → 设置默认应用」。GlassReader 会为当前用户声明 .pdf、.epub、.md、.markdown 支持并打开 Windows 默认应用设置。逐项选择 GlassReader 并确认。旧版系统若停留在列表页，请搜索 GlassReader。也可从文件右键「打开方式 → 选择其他应用」选择并设为始终使用。Windows 负责确认最终选择。
-
-- 在要长期保留的目录里运行 `Register.cmd` 或在设置中打开「右键菜单与文件缩略图」。请保留同目录的 `reader_thumbnail.dll` 和 `reader_pdfium.dll`。注册只影响当前 Windows 账户，不修改默认打开程序。Windows 11 经典菜单项「用GlassReader打开」可在「显示更多选项」内找到。
-- 资源管理器使用中图标或更大视图，并启用缩略图。PDF 用首页，EPUB 用内嵌位图封面，Markdown 用专门绘制的图标。没有可用封面、加密或超出限额时可能显示系统图标。PDF 封面使用 PDFium 直接按需读取首页，文件须小于 4 GiB，单次提取最多读取 256 MiB。EPUB 缩略图文件上限为 512 MiB。以上限制与主阅读器分开。
-- 若仍显示旧图标，请在文件夹中按 F5，或退出并重新打开文件管理器。RustyFiles 会缓存缩略图处理程序的检测结果，安装后建议完全退出再启动一次。
-- 注册前会在 `HKCU\Software\GlassReader\PreviousHandlers` 记录原处理程序。移动或删除程序前，在原目录运行 `Unregister.cmd` 或关闭集成，可还原仍由此副本接管的缩略图处理程序，并移除其应用声明。如果已经设为默认应用，请先在系统中选择其他阅读器。DLL 被占用时请退出账户后重试。删除程序文件不删除阅读数据。
-- 命令行也可运行 `GlassReader.exe --register` 和 `GlassReader.exe --unregister`。运行其他目录中的版本时，设置开关显示该副本的注册状态。
-
-## 环境和玻璃
-
-推荐 Windows 11 x64、Microsoft Edge WebView2 Runtime、Microsoft Visual C++ 2015–2022 x64 运行库，以及支持 Direct3D 的显卡驱动。OCR 需要 Windows 语言可选功能中的简体中文和英语（美国）OCR 组件。没有对应语言包时仍可阅读。
-
-使用 [RustyFiles rf-glass](https://github.com/gelenmedya/rustyfiles/tree/7adc4024de7b043319a4e6da4165a7ed79d182ca/crates/rf-glass)，固定到提交 `7adc4024de7b043319a4e6da4165a7ed79d182ca`。状态栏只显示阅读信息。磨砂、染色、折射和饱和度直连引擎，底色浓度控制前景覆盖。降低底色浓度会使桌面更明显。桌面捕获用于本地实时合成，应用不保存桌面画面。部分机器上引擎回退到 Affinity 模式会让窗口从截图和共享屏幕消失，可暂时关闭玻璃。启动时等待玻璃首帧，捕获失败时回退到纯色底。
-
-## 构建和测试
-
-安装 Rust stable MSVC x64、Visual Studio C++ Build Tools 与 Windows SDK。构建时 Cargo 会拉取锁定的依赖，界面依赖已经内嵌，无需 npm 或 Python 即可编译。建议在项目目录运行以下 PowerShell 命令。
+需要 x64 Windows、Rust stable MSVC 1.98 或更新版本、Visual Studio C++ 构建工具和 Windows SDK。首次构建要获取 crates.io 和固定提交的 rf-glass。AVIF 使用附带的 avif-decode 3.0.0 源码，关闭外部汇编，增加 AV1 色彩元数据、尺寸读取和解码限制。保留了 BSD 许可。预生成的图标和插图已包含在源码内。
 
 ```powershell
-cargo build --release --workspace --locked
-Copy-Item .\vendor\reader_pdfium.dll .\target\release\ -Force
+cargo build --workspace --release --locked
 cargo test --workspace --release --locked
 cargo clippy --workspace --release --all-targets --locked -- -D warnings
-python -X utf8 tools/pack.py
+python -X utf8 scripts/release.py
 ```
 
-使用 Inno Setup 6.7 编译中文安装向导时，运行 `python -X utf8 tools/pack.py --iscc "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"`，按实际路径替换编译器位置。
+构建后可直接运行 `target\release\GlassImage.exe`，系统集成需要同目录的 `glass_thumb.dll`。安装器工程产生的是打包前的可执行程序，必须运行发布脚本才能生成完整安装包。发布脚本使用 Python 3.11+ 标准库，并验证安装负载、缩略图 DLL、启动画面和源码包。可选的素材再生成脚本使用 Pillow、pillow-heif、resvg-py、NumPy 和 FFmpeg。第三方许可见 THIRD-PARTY.txt。
 
-程序和 DLL 在 `target\release`。打包脚本使用 Python 标准库并逐文件校验两个 ZIP。Rust 链接器可能对两个 COM 导出给出 LNK4104 提示。要验证实际加载与 Shell 缩略图，在注册并装好 OCR 语言包后运行以下额外测试。
+## 诊断
 
-```powershell
-$env:READER_THUMBNAIL_DLL = (Resolve-Path target/release/reader_thumbnail.dll).Path
-$env:READER_THUMBNAIL_FIXTURE = (Resolve-Path tests/fixtures/旷野来信.pdf).Path
-cargo test --release --workspace --locked -- --include-ignored --nocapture
-```
+`GlassImage.exe --diagnose "图片路径"` 可在末尾加 --maximized 测试最大化启动。命令会启动短暂的置顶诊断窗口，执行缩放，写入当前目录的 diagnostic.json 和 diagnostic.png。计时包含 150 个连续呈现间隔，画面为应用自己的绘图层，不包含实时桌面。数值表示渲染提交速度和浮点缓冲区读数，无法代替屏幕实测亮度或校色仪测量。
 
-执行 `cargo run --release --locked --features qa` 可在独立测试目录中运行真实窗口交互检查，输出 `.work\QA\qa.json` 与 WebView2 前景截图。截图不包含实时桌面玻璃。QA 版本会自动关闭，发布前需重新运行普通构建。
-
-| 目录 | 内容 |
-| --- | --- |
-| src | 主窗口、系统集成、文件和书架管理 |
-| engine | Windows PDF 渲染、OCR、测试 |
-| epub-core | EPUB 解析、封面和安全正文 |
-| installer、vendor | 中文安装向导、PDFium x64 运行库 |
-| thumbnail | Windows COM 缩略图 DLL 及接口测试 |
-| ui | 内嵌排版、交互、离线 Markdown 依赖 |
-| assets、tests | 矢量与多尺寸图标、背景和仅在测试中使用的文件 |
-| docs | 使用指南、界面展示图、壁纸与 GitHub 社交预览图 |
-| tools | 打包、测试和可选素材生成脚本 |
-
-图标和书封资源已包含在源码内。可选重绘脚本使用 Pillow、NumPy 和 resvg-py 以及 Windows 字体。Lucide 图标生成脚本使用 `.work/node_modules/lucide-static`。有关上游和本地复用代码请见 notices。
-
+`GlassImage.exe --snapshot preview.png --settings` 导出关闭玻璃的设置页，可附加图片路径、`--light`、`--info`（展开拍摄信息）、`--hide-info`、`--appearance` 或 `--fonts`。可用 `--edit --crop` 预览裁切工具、`--save-as` 预览另存面板，用 `--font=字体名称` 指定预览字体。诊断截图可能包含个人信息。

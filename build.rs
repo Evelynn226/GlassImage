@@ -1,11 +1,8 @@
 fn main() {
-    println!("cargo:rerun-if-changed=assets/app.ico");
-    println!("cargo:rerun-if-changed=assets/md.ico");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     winresource::WindowsResource::new()
-        .set_icon("assets/app.ico")
-        .set_icon_with_id("assets/md.ico", "101")
-        .set("ProductName", "GlassReader")
-        .set("FileDescription", "GlassReader 阅读器")
+        .set_icon("assets/icon.ico")
+        .set("FileDescription", "GlassImage 图片查看器")
         .compile()
         .unwrap();
 }

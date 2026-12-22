@@ -1,785 +1,1406 @@
 #![windows_subsystem = "windows"]
-mod associations;
-#[cfg(feature = "qa")]
-mod capture;
-mod glass;
-#[cfg(not(feature = "qa"))]
-mod instance;
-mod library;
-mod resources;
-mod shell;
+mod animation;
+mod destination;
+mod draw;
+mod edit;
+mod fonts;
+mod metadata;
+mod save;
+mod system;
+mod ui;
 mod update;
+mod windowing;
+mod zoom;
 use anyhow::{Context, Result};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf};
-use std::{env, fs, sync::mpsc, thread};
+use draw::{Bitmap, Canvas, Rect};
+use glass_codec::{EXT, Photo};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
 use tao::{
-    dpi::LogicalSize,
-    event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder},
+    dpi::{LogicalSize, PhysicalPosition},
+    event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    keyboard::KeyCode,
     platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
-    window::{Icon, ResizeDirection, WindowBuilder},
+    window::{CursorIcon, Fullscreen, Icon, ResizeDirection, Window, WindowBuilder},
 };
-use tao::{
-    event_loop::{EventLoopProxy, EventLoopWindowTarget},
-    window::WindowId,
-};
-use wry::{DragDropEvent, NewWindowResponse, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
-enum Msg {
-    Reveal,
-    #[cfg(not(feature = "qa"))]
-    Launch(Vec<std::path::PathBuf>),
-    Call(Value),
-    Send(Value),
+use ui::{Act, Hit};
+use windows::Win32::{Foundation::HWND, Graphics::Dwm::*};
+
+use windowing::Startup;
+use zoom::{Spring, View};
+const DEFAULT_FONT: &str = "Microsoft YaHei UI";
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Options {
+    dark: bool,
+    glass: bool,
+    params: [f32; 5],
+    hdr: bool,
+    info: bool,
+    info_opacity: f32,
+    centered: bool,
+    startup: Startup,
+    remember: bool,
+    font: String,
 }
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
-    v[key].as_str().unwrap_or("")
-}
-fn reply(v: &Value, r: Result<Value>) -> Value {
-    match r {
-        Ok(data) => json!({"id":v["id"],"data":data}),
-        Err(e) => json!({"id":v["id"],"error":format!("{e:#}")}),
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            dark: true,
+            glass: true,
+            params: [65., 64., 60., 34., 93.],
+            hdr: true,
+            info: true,
+            info_opacity: 74.,
+            centered: false,
+            startup: Startup::Normal,
+            remember: true,
+            font: DEFAULT_FONT.into(),
+        }
     }
 }
+
+struct Job {
+    seq: usize,
+    path: PathBuf,
+    peak: f32,
+    white: f32,
+}
+struct Picture {
+    photo: Photo,
+    details: metadata::Details,
+    animation: Option<Vec<u8>>,
+}
+struct Loaded {
+    seq: usize,
+    files: Vec<PathBuf>,
+    result: Result<Picture>,
+}
+fn extension(p: &Path) -> String {
+    p.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+fn read_source(path: &Path) -> Result<(Vec<u8>, fs::Metadata)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let file_info = file.metadata()?;
+    let size = file_info.len();
+    let data = glass_codec::read_input(size, glass_codec::MAX_BYTES, |off, buf| {
+        file.seek(SeekFrom::Start(off))?;
+        file.read_exact(buf)
+    })?;
+    Ok((data, file_info))
+}
+fn read_photo(path: &Path, peak: f32, white: f32) -> Result<Picture> {
+    let (data, file_info) = read_source(path)?;
+    Ok(Picture {
+        photo: glass_codec::load_with_white(&data, &extension(path), peak, white)?,
+        details: metadata::read(&data, &file_info),
+        animation: glass_codec::animation::candidate(&data).then_some(data),
+    })
+}
+fn worker(proxy: EventLoopProxy<Loaded>, seq: Arc<AtomicUsize>) -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        while let Ok(mut job) = rx.recv() {
+            while let Ok(j) = rx.try_recv() {
+                job = j
+            }
+            let result = std::panic::catch_unwind(|| read_photo(&job.path, job.peak, job.white))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("解码器未能读取这个文件")));
+            if seq.load(Ordering::Relaxed) != job.seq {
+                continue;
+            }
+            let mut files = job
+                .path
+                .parent()
+                .and_then(|p| fs::read_dir(p).ok())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| EXT.contains(&extension(p).as_str()) && p.is_file())
+                .collect::<Vec<_>>();
+            files.sort_by_cached_key(|p| {
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+            });
+            if proxy
+                .send_event(Loaded {
+                    seq: job.seq,
+                    files,
+                    result,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    tx
+}
+struct App {
+    canvas: Canvas,
+    win: Window,
+    art: Option<Bitmap>,
+    logo: Bitmap,
+    pic: Option<Bitmap>,
+    playback: Option<animation::Playback>,
+    opt: Options,
+    tx: mpsc::Sender<Job>,
+    seq: Arc<AtomicUsize>,
+    path: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    idx: usize,
+    details: metadata::Details,
+    space: String,
+    dims: (f32, f32),
+    peak: f32,
+    turn: i32,
+    editor: Option<edit::Editor>,
+    saving: Option<save::Pending>,
+    destination: Option<destination::Destination>,
+    hdr_image: bool,
+    view: View,
+    target: View,
+    spring: Spring,
+    fit: bool,
+    auto_size: bool,
+    moving: bool,
+    last: Instant,
+    settings: bool,
+    tab: ui::PageTab,
+    update: update::Check,
+    picker: Option<fonts::Picker>,
+    expanded: bool,
+    page: usize,
+    ctrl: bool,
+    full: bool,
+    running: bool,
+    glass_check: Instant,
+    loading: bool,
+    err: Option<String>,
+    exit: bool,
+    mouse: (f32, f32),
+    drag: bool,
+    slide: Option<(usize, Rect)>,
+    hits: Vec<Hit>,
+    hovered: Instant,
+    click: Option<(Instant, (f32, f32))>,
+}
+impl App {
+    fn area(&self) -> Rect {
+        let (w, h) = self.dims;
+        if self.full {
+            Rect(0., 0., w, h)
+        } else {
+            Rect(0., 54., w, h - if self.pic.is_some() { 166. } else { 85. })
+        }
+    }
+    fn ext(&self) -> String {
+        self.path
+            .as_ref()
+            .map(|p| extension(p).to_ascii_uppercase())
+            .unwrap_or_default()
+    }
+    fn size(&self) -> String {
+        if self.details.bytes >= 1048576 {
+            format!("{:.1} MB", self.details.bytes as f32 / 1048576.)
+        } else {
+            format!("{:.0} KB", self.details.bytes as f32 / 1024.)
+        }
+    }
+    fn look(&mut self) {
+        self.glass_check = Instant::now();
+        if !self.opt.glass {
+            self.running = false;
+        }
+        apply_look(self.win.hwnd(), &self.opt);
+    }
+    fn save(&self) {
+        if fs::create_dir_all(system::home()).is_ok()
+            && let Ok(v) = serde_json::to_vec(&self.opt)
+        {
+            let _ = fs::write(system::prefs(), v);
+        }
+    }
+    fn output(&self) -> f32 {
+        if self.opt.hdr { self.peak } else { 80. }
+    }
+    fn load(&mut self, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        self.path = Some(path.clone());
+        self.loading = true;
+        self.pic = None;
+        self.playback = None;
+        self.editor = None;
+        self.err = None;
+        self.page = 0;
+        self.drag = false;
+        self.moving = false;
+        self.win.set_title(&format!(
+            "{}  ·  GlassImage",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.tx.send(Job {
+            seq,
+            path,
+            peak: self.output(),
+            white: self.canvas.white,
+        });
+    }
+    fn loaded(&mut self, l: Loaded) {
+        if self.seq.load(Ordering::Relaxed) != l.seq {
+            return;
+        }
+        self.files = l.files;
+        self.loading = false;
+        self.idx = self
+            .files
+            .iter()
+            .position(|p| Some(p) == self.path.as_ref())
+            .unwrap_or(0);
+        match l.result.and_then(
+            |Picture {
+                 photo,
+                 details,
+                 animation,
+             }| {
+                self.details = details;
+                self.hdr_image = photo.hdr;
+                self.space = if photo.hdr {
+                    format!(
+                        "{} · HDR{}",
+                        photo.label,
+                        if self.output() > 80. { "" } else { " → SDR" }
+                    )
+                } else {
+                    match &photo.icc_name {
+                        Some(name) => format!("{} · {name}", photo.label),
+                        None => photo.label.clone(),
+                    }
+                };
+                let bitmap = self.canvas.upload(&photo)?;
+                self.playback = animation.and_then(|data| {
+                    animation::Playback::start(data, self.output(), self.canvas.white)
+                });
+                Ok(bitmap)
+            },
+        ) {
+            Ok(b) => {
+                if self.opt.startup == Startup::Image && !self.full {
+                    windowing::follow(&self.win, (b.w, b.h));
+                }
+                self.pic = Some(b);
+                self.turn = 0;
+                self.auto_size = true;
+                self.center(true, false)
+            }
+            Err(e) => self.err = Some(e.to_string()),
+        }
+    }
+    fn center(&mut self, fit: bool, animate: bool) {
+        let Some(pic) = &self.pic else { return };
+        let (w, h) = if self.turn % 2 == 0 {
+            (pic.w, pic.h)
+        } else {
+            (pic.h, pic.w)
+        };
+        let r = self.area().inset(if self.full { 0. } else { 14. });
+        let z = if fit {
+            zoom::fit_scale(
+                (w, h),
+                (r.2, r.3),
+                self.canvas.dpi,
+                self.auto_size && self.editor.is_none(),
+            )
+        } else {
+            1. / self.canvas.dpi
+        };
+        self.target = View { x: 0., y: 0., z };
+        self.fit = fit;
+        self.spring.reset();
+        self.moving = animate;
+        if !animate {
+            self.view = self.target
+        } else {
+            self.last = Instant::now()
+        }
+    }
+    fn frame(&self) -> Rect {
+        let Some(pic) = &self.pic else {
+            return Rect::default();
+        };
+        let (x, y) = self.area().mid();
+        let (w, h) = if self.turn % 2 == 0 {
+            (pic.w, pic.h)
+        } else {
+            (pic.h, pic.w)
+        };
+        let (w, h) = (w * self.view.z, h * self.view.z);
+        Rect(x + self.view.x - w / 2., y + self.view.y - h / 2., w, h)
+    }
+    fn begin_edit(&mut self) {
+        if self.editor.is_some() {
+            return;
+        }
+        let Some(pic) = &self.pic else { return };
+        self.editor = Some(edit::Editor::new(pic.w as u32, pic.h as u32, self.turn));
+        self.settings = false;
+        self.picker = None;
+        self.drag = false;
+        if self.full {
+            self.full = false;
+            self.win.set_fullscreen(None);
+        }
+        self.center(true, false);
+    }
+    fn export(&mut self, overwrite: bool) -> Result<()> {
+        let (Some(editor), Some(path)) = (&self.editor, &self.path) else {
+            return Ok(());
+        };
+        let target = if overwrite {
+            anyhow::ensure!(
+                save::replaceable(path, self.hdr_image),
+                "该格式请另存为新文件，保留原始数据。"
+            );
+            path.clone()
+        } else {
+            let target = self
+                .destination
+                .as_ref()
+                .context("未选择保存位置")?
+                .path()?;
+            if target.exists() && target.canonicalize()? == path.canonicalize()? {
+                anyhow::ensure!(
+                    save::replaceable(path, self.hdr_image),
+                    "该格式请另存为新文件。"
+                );
+            }
+            target
+        };
+        self.saving = save::Export {
+            source: path.clone(),
+            original: self.details.stamp.context("无法检查源文件修改时间")?,
+            target,
+            turn: self.turn,
+            crop: editor.selection,
+        }
+        .start()?;
+        if self.saving.is_some() {
+            self.destination = None;
+        }
+        Ok(())
+    }
+    fn zoom(&mut self, steps: f32) {
+        let Some(pic) = &self.pic else { return };
+        if !steps.is_finite() || steps == 0. || self.drag {
+            return;
+        }
+        let lo = (8. / pic.w.max(pic.h)).min(0.025);
+        let hi =
+            (64. / self.canvas.dpi).max(self.area().2.max(self.area().3) / pic.w.min(pic.h) * 2.);
+        self.target.zoom(steps, lo, hi);
+        self.fit = false;
+        if !self.moving {
+            self.last = Instant::now()
+        }
+        self.moving = true;
+    }
+    fn wheel(&mut self, steps: f32) {
+        if self.editor.is_some() || !steps.is_finite() || steps == 0. {
+            return;
+        }
+        if let Some(p) = &mut self.picker {
+            p.scroll(-(steps * 3.).round() as isize);
+            return;
+        }
+        if self.hit().is_some() {
+            return;
+        }
+        if !self.ctrl {
+            self.zoom(steps);
+            return;
+        }
+        let Some(pic) = &self.pic else { return };
+        if self.drag {
+            return;
+        }
+        let height = if self.turn % 2 == 0 { pic.h } else { pic.w };
+        self.target.scroll(steps, height, self.area().3);
+        self.fit = false;
+        if !self.moving {
+            self.last = Instant::now();
+        }
+        self.moving = true;
+    }
+    fn set_font(&mut self, name: String) {
+        self.canvas.set_font(&name);
+        self.opt.font = name;
+        self.picker = None;
+        self.save();
+    }
+    fn invoke(&mut self, action: Act) -> Result<()> {
+        use Act::*;
+        if self.saving.is_some() {
+            return Ok(());
+        }
+        if let Some(d) = &mut self.destination {
+            match action {
+                ChooseFormat(i) => d.format = i,
+                ChooseFolder(i) => d.folder(i)?,
+                Field(i) => {
+                    d.focus = i;
+                    d.selected = true;
+                }
+                Dismiss => self.destination = None,
+                Confirm => self.export(false)?,
+                Close => self.exit = true,
+                _ => (),
+            }
+            return Ok(());
+        }
+        if self.editor.is_some()
+            && !matches!(
+                action,
+                CancelEdit
+                    | ResetCrop
+                    | Rotate
+                    | TurnLeft
+                    | SaveAs
+                    | Replace
+                    | Min
+                    | Max
+                    | Close
+                    | Dark
+                    | Panel
+            )
+        {
+            return Ok(());
+        }
+        let before = self.output();
+        match action {
+            Open => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("图片", EXT)
+                    .add_filter("相机 RAW", glass_codec::RAW_EXT)
+                    .pick_file()
+                {
+                    self.settings = false;
+                    self.picker = None;
+                    self.load(path)
+                }
+            }
+            Dark | Glass | Reset | Hdr => {
+                match action {
+                    Dark => self.opt.dark = !self.opt.dark,
+                    Glass => self.opt.glass = !self.opt.glass,
+                    Hdr => self.opt.hdr = !self.opt.hdr,
+                    _ => {
+                        self.opt = Options::default();
+                        self.canvas.set_font(&self.opt.font);
+                        self.expanded = false;
+                    }
+                }
+                self.look();
+                self.save();
+                if before != self.output()
+                    && let Some(p) = self.path.clone()
+                {
+                    self.load(p)
+                }
+            }
+            Settings => {
+                self.settings = !self.settings;
+                self.picker = None;
+            }
+            Info => {
+                self.opt.info = !self.opt.info;
+                self.expanded = false;
+                self.save();
+            }
+            Expand => {
+                self.expanded = !self.expanded;
+                self.page = 0;
+            }
+            Page(n) => self.page = n,
+            Tab(tab) => self.tab = tab,
+            Homepage => update::browse(update::HOME)?,
+            Download => update::browse(update::RELEASES)?,
+            RawStore => update::browse(update::RAW_STORE)?,
+            CheckUpdate => self.update.start()?,
+            Start(mode) => {
+                self.opt.startup = mode;
+                if mode == Startup::Normal && self.opt.remember && self.win.is_maximized() {
+                    self.win.set_maximized(false);
+                }
+
+                self.save();
+            }
+            Remember => {
+                self.opt.remember = !self.opt.remember;
+                self.save();
+                if self.opt.remember {
+                    windowing::save(&self.win);
+                }
+            }
+            CenterLock => {
+                self.opt.centered = !self.opt.centered;
+                if self.opt.centered {
+                    self.view.x = 0.;
+                    self.target.x = 0.;
+                }
+                self.save();
+            }
+            ChooseFont => {
+                self.picker = Some(fonts::Picker::new(self.canvas.families()?, &self.opt.font))
+            }
+            FontBack => self.picker = None,
+            Font(index) => {
+                if let Some(name) = self.picker.as_ref().and_then(|p| p.name(index)) {
+                    self.set_font(name.into())
+                }
+            }
+            DefaultFont => self.set_font(DEFAULT_FONT.into()),
+            FontScroll(delta) => {
+                if let Some(p) = &mut self.picker {
+                    p.scroll(delta)
+                }
+            }
+            Full => {
+                self.full = !self.full;
+                self.settings = false;
+                self.picker = None;
+                self.win
+                    .set_fullscreen(self.full.then_some(Fullscreen::Borderless(None)));
+                self.center(true, false)
+            }
+            Min => self.win.set_minimized(true),
+            Max => self.win.set_maximized(!self.win.is_maximized()),
+            Close => self.exit = true,
+            Prev | Next => {
+                if !self.files.is_empty() {
+                    let n = self.files.len();
+                    self.idx = (self.idx + if action == Next { 1 } else { n - 1 }) % n;
+                    self.load(self.files[self.idx].clone());
+                }
+            }
+            Less => self.zoom(-1.),
+            More => self.zoom(1.),
+            Fit | Actual => {
+                self.auto_size = false;
+                self.center(action == Fit, true)
+            }
+            Edit => self.begin_edit(),
+            CancelEdit => {
+                if let Some(e) = self.editor.take() {
+                    self.turn = e.original_turn;
+                    self.center(true, false);
+                }
+            }
+            ResetCrop => {
+                if let Some(e) = &mut self.editor {
+                    e.reset()
+                }
+            }
+            SaveAs | Replace => {
+                self.begin_edit();
+                if action == Replace {
+                    self.export(true)?;
+                } else if let Some(src) = &self.path
+                    && self.editor.is_some()
+                {
+                    self.destination = Some(destination::Destination::new(src));
+                }
+            }
+            Rotate | TurnLeft => {
+                let step = if action == Rotate { 1 } else { -1 };
+                if let Some(editor) = &mut self.editor {
+                    editor.rotate(step);
+                }
+                self.turn = (self.turn + step).rem_euclid(4);
+                self.center(true, false)
+            }
+            Assoc => system::associate()?,
+            Reveal => {
+                if let Some(p) = &self.path {
+                    system::reveal(p)?;
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    fn act(&mut self, action: Act) {
+        if let Err(e) = self.invoke(action) {
+            error(&format!("{e:#}"))
+        }
+    }
+    fn hit(&self) -> Option<&Hit> {
+        self.hits.iter().rev().find(|h| h.0.contains(self.mouse))
+    }
+    fn edge(&self) -> Option<(ResizeDirection, CursorIcon)> {
+        use CursorIcon::*;
+        use ResizeDirection::*;
+        if self.full || self.win.is_maximized() {
+            return None;
+        }
+        let (x, y) = self.mouse;
+        let (w, h) = self.dims;
+        match (x < 5., x > w - 5., y < 5., y > h - 5.) {
+            (true, _, true, _) => Some((NorthWest, NwseResize)),
+            (true, _, _, true) => Some((SouthWest, NeswResize)),
+            (_, true, true, _) => Some((NorthEast, NeswResize)),
+            (_, true, _, true) => Some((SouthEast, NwseResize)),
+            (true, _, _, _) => Some((West, EwResize)),
+            (_, true, _, _) => Some((East, EwResize)),
+            (_, _, true, _) => Some((North, NsResize)),
+            (_, _, _, true) => Some((South, NsResize)),
+            _ => None,
+        }
+    }
+    fn slide(&mut self) {
+        if let Some((i, r)) = self.slide {
+            let v = ((self.mouse.0 - r.0) * 100. / r.2).round().clamp(0., 100.);
+            if i == 5 {
+                self.opt.info_opacity = v;
+                return;
+            }
+            self.opt.params[i] = v;
+            self.look();
+        }
+    }
+    fn press(&mut self) {
+        if let Some((dir, _)) = self.edge() {
+            let _ = self.win.drag_resize_window(dir);
+            return;
+        }
+        if let Some(&Hit(r, action, _)) = self.hit() {
+            if let Act::Slider(i) = action {
+                self.slide = Some((i, r));
+                self.slide()
+            } else {
+                self.act(action)
+            }
+            return;
+        }
+        if self.settings {
+            self.picker = None;
+            self.settings = false;
+            return;
+        }
+        let (x, y) = self.mouse;
+        if self.editor.is_some() && y >= 54. {
+            let frame = self.frame();
+            if let Some(e) = &mut self.editor {
+                e.press(frame, self.view.z, self.mouse);
+            }
+            return;
+        }
+        let double = self.click.take().is_some_and(|(when, (a, b))| {
+            when.elapsed().as_millis() < 380 && (x - a).abs() + (y - b).abs() < 6.
+        });
+        if !double {
+            self.click = Some((Instant::now(), self.mouse))
+        }
+        if y < 54. && !self.full {
+            if double {
+                self.act(Act::Max)
+            } else {
+                let _ = self.win.drag_window();
+            }
+        } else if double {
+            self.auto_size = false;
+            self.center(!self.fit, true)
+        } else if self.pic.is_some() {
+            self.drag = true;
+            self.moving = false;
+            self.spring.reset();
+            self.target = self.view
+        }
+    }
+    fn cursor(&mut self, x: f32, y: f32) {
+        let old = self.mouse;
+        self.mouse = (x, y);
+        self.hovered = Instant::now();
+        if self.drag {
+            self.fit = false;
+            self.view.drag(x - old.0, y - old.1, self.opt.centered);
+            self.target = self.view;
+        }
+        let frame = self.frame();
+        if let Some(e) = &mut self.editor {
+            e.update(frame, self.view.z, self.mouse);
+        }
+        self.slide();
+        let icon = if self.saving.is_some() {
+            CursorIcon::Wait
+        } else if self.drag {
+            CursorIcon::Grabbing
+        } else if let Some((_, c)) = self.edge() {
+            c
+        } else if let Some(hit) = self.hit() {
+            if hit.1 == Act::Panel {
+                CursorIcon::Default
+            } else {
+                CursorIcon::Hand
+            }
+        } else if let Some(editor) = &self.editor {
+            editor.cursor(frame, self.view.z, self.mouse)
+        } else if self.pic.is_some() && self.area().contains((x, y)) {
+            CursorIcon::Grab
+        } else {
+            CursorIcon::Default
+        };
+        self.win.set_cursor_icon(icon);
+    }
+    fn key(&mut self, key: KeyCode, text: Option<&str>) {
+        use Act::*;
+        use KeyCode::*;
+        if let Some(d) = &mut self.destination {
+            match key {
+                Enter | NumpadEnter => self.act(Confirm),
+                Escape => self.act(Dismiss),
+                _ => d.key(key, self.ctrl, text),
+            }
+            return;
+        }
+        if let Some(p) = &mut self.picker {
+            match key {
+                Escape => self.picker = None,
+                Enter | NumpadEnter => {
+                    let i = p.selected;
+                    self.act(Font(i))
+                }
+                ArrowUp => p.navigate(-1),
+                ArrowDown => p.navigate(1),
+                PageUp => p.navigate(-(fonts::VISIBLE as isize)),
+                PageDown => p.navigate(fonts::VISIBLE as isize),
+                Backspace => {
+                    p.query.pop();
+                    p.filter()
+                }
+                _ => {
+                    if let Some(s) = text
+                        && !s.chars().any(char::is_control)
+                        && p.query.len() < 64
+                    {
+                        p.query.push_str(s);
+                        p.filter()
+                    }
+                }
+            }
+            return;
+        }
+        let action = match key {
+            KeyO => Act::Open,
+            KeyS if self.ctrl => SaveAs,
+            KeyE | KeyC => Edit,
+            Escape if self.editor.is_some() => CancelEdit,
+            Enter if self.editor.is_some() => SaveAs,
+            KeyS => Settings,
+            KeyD => Dark,
+            KeyI => Info,
+            KeyR => Rotate,
+            Digit0 | Space => Fit,
+            Digit1 => Actual,
+            Equal | NumpadAdd => More,
+            Minus | NumpadSubtract => Less,
+            ArrowLeft | PageUp => Prev,
+            ArrowRight | PageDown => Next,
+            F11 => Full,
+            Escape if self.settings => Settings,
+            Escape if self.expanded => Expand,
+            Escape if self.full => Full,
+            Escape => Act::Close,
+            _ => return,
+        };
+        self.act(action);
+    }
+    fn draw(&mut self, snap: Option<&Path>) -> Result<()> {
+        let size = self.win.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(());
+        }
+        let dpi = self.win.scale_factor() as f32;
+        self.canvas.begin(size.width, size.height, dpi)?;
+        let dims = (size.width as f32 / dpi, size.height as f32 / dpi);
+        if self.dims != dims {
+            self.dims = dims;
+            if self.fit {
+                self.center(true, false)
+            }
+        }
+        if self.moving {
+            let dt = self.last.elapsed().as_secs_f32().clamp(0.0001, 0.1);
+            self.last = Instant::now();
+            self.moving = self.spring.step(&mut self.view, self.target, dt)
+        }
+        if self.opt.centered {
+            self.view.x = 0.;
+            self.target.x = 0.;
+        }
+        self.hits = ui::paint(self);
+        self.canvas.end(snap)
+    }
+}
+fn apply_look(hwnd: isize, opt: &Options) {
+    let dark = opt.dark;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            HWND(hwnd as _),
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&i32::from(dark) as *const i32).cast(),
+            4,
+        );
+        let _ = DwmSetWindowAttribute(
+            HWND(hwnd as _),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&DWMWCP_ROUND as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            4,
+        );
+    }
+    if !opt.glass {
+        rf_glass::detach(hwnd);
+        return;
+    }
+    let [frost, tint, refraction, saturation, _] = opt.params;
+    rf_glass::set_look(
+        rf_glass::LookParams {
+            frost,
+            tint,
+            refraction,
+            saturation,
+        }
+        .clamped(),
+    );
+    match rf_glass::state(hwnd) {
+        rf_glass::GlassState::Running | rf_glass::GlassState::Starting => {
+            rf_glass::set_dark(hwnd, dark)
+        }
+        _ => {
+            rf_glass::attach(hwnd, dark);
+        }
+    }
+}
+
+fn error(msg: &str) {
+    rfd::MessageDialog::new()
+        .set_title("GlassImage")
+        .set_level(rfd::MessageLevel::Error)
+        .set_description(msg)
+        .show();
+}
 fn main() {
-    if let Err(e) = run() {
-        rfd::MessageDialog::new()
-            .set_title("GlassReader")
-            .set_level(rfd::MessageLevel::Error)
-            .set_description(format!("{e:#}"))
-            .show();
+    let arg = env::args_os().nth(1);
+    let mode = arg.as_deref().and_then(|a| a.to_str());
+    let result = match mode {
+        Some("--register") => system::enable(true),
+        Some("--unregister") => system::disable(),
+        Some("--uninstall") => system::uninstall(),
+        Some("--diagnose") => run(env::args_os().nth(2).map(PathBuf::from), None),
+        Some("--snapshot") => run(None, env::args_os().nth(2).map(PathBuf::from)),
+        _ => run(arg.clone().map(PathBuf::from), None),
+    };
+    if let Err(e) = result {
+        let msg = format!("{e:#}");
+        if mode == Some("--snapshot") {
+            let _ = fs::write("snapshot-error.log", msg);
+        } else {
+            error(&msg)
+        }
         std::process::exit(1)
     }
 }
-fn run() -> Result<()> {
-    let arg = env::args_os().nth(1).unwrap_or_default();
-    if arg == "--register" || arg == "--unregister" {
-        return shell::set(arg == "--register");
-    }
-    #[cfg(not(feature = "qa"))]
-    let dir = std::path::PathBuf::from(env::var_os("LOCALAPPDATA").context("找不到本地目录")?)
-        .join("GlassReader");
-    #[cfg(feature = "qa")]
-    let report = env::current_dir()
-        .context("测试目录")?
-        .join(".work")
-        .join("QA");
-    #[cfg(feature = "qa")]
-    let dir = if arg == "--session-write" || arg == "--session-read" {
-        report.join("session-test")
+fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
+    let start = Instant::now();
+    let events = EventLoopBuilder::<Loaded>::with_user_event().build();
+    let diagnostic = env::args_os().nth(1).is_some_and(|s| s == "--diagnose");
+    let automated = diagnostic || snap.is_some();
+    let mut opt: Options = if automated {
+        Options::default()
     } else {
-        report.join(format!("run-{}", std::process::id()))
+        fs::read(system::prefs())
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or_default()
     };
-
-    fs::create_dir_all(&dir)?;
-    #[cfg(not(feature = "qa"))]
-    let files = env::args_os()
-        .skip(1)
-        .map(std::path::absolute)
-        .collect::<std::io::Result<Vec<_>>>()?;
-    #[cfg(not(feature = "qa"))]
-    let Some(instance) = instance::Instance::acquire(&dir, &files)? else {
+    if diagnostic && env::args_os().nth(3).is_some_and(|a| a == "--maximized") {
+        opt.startup = Startup::Maximized;
+    }
+    let mut builder = WindowBuilder::new()
+        .with_title("GlassImage")
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_no_redirection_bitmap(true)
+        .with_drag_and_drop(true)
+        .with_visible(false)
+        .with_always_on_top(env::args_os().nth(1).is_some_and(|s| s == "--diagnose"))
+        .with_window_icon(Icon::from_resource(1, None).ok())
+        .with_min_inner_size(LogicalSize::new(640., 490.));
+    let (mut w, mut h) = (1120f64, 740f64);
+    let mut maximize = opt.startup == Startup::Maximized;
+    let bounds = events.primary_monitor().and_then(|m| {
+        windowing::restore(m, events.available_monitors(), opt.remember && !automated)
+    });
+    if let Some((x, y, width, height, was_maximized)) = bounds {
+        (w, h) = (width, height);
+        maximize |= opt.startup == Startup::Normal && was_maximized;
+        builder = builder.with_position(PhysicalPosition::new(x, y));
+    }
+    let win = builder
+        .with_inner_size(LogicalSize::new(w, h))
+        .build(&events)?;
+    if !automated && let Some((x, y, width, height, _)) = bounds {
+        windowing::set_bounds(&win, x, y, width, height)?;
+    }
+    let hwnd = win.hwnd();
+    // Tao applies SW_MAXIMIZE on first show. Keep that transition and the
+    // first swapchain resize hidden, including when glass is disabled.
+    let mut opening = snap.is_none() && windowing::cloak(hwnd, true);
+    if opening && opt.glass {
+        rf_glass::set_opening(hwnd, true);
+    }
+    if snap.is_none() {
+        if maximize && !opening {
+            win.set_maximized(true);
+        }
+        win.set_visible(true);
+        // Maximizing a hidden Tao window resets rcNormalPosition to its
+        // initial client size plus the resize frame. Maximize under the cloak.
+        if maximize && opening {
+            win.set_maximized(true);
+        }
+        apply_look(hwnd, &opt);
+        if opt.glass {
+            rf_glass::shown(hwnd);
+        }
+    }
+    let mut canvas = Canvas::new(hwnd).context("无法创建 DirectComposition 浮点渲染层")?;
+    let (peak, white) = draw::display(hwnd);
+    canvas.white = white;
+    let logo = canvas.upload(&glass_codec::load_with_white(
+        include_bytes!("../assets/icon.png"),
+        "png",
+        80.,
+        white,
+    )?)?;
+    let art = if path.is_none() {
+        Some(canvas.upload(&glass_codec::load_with_white(
+            include_bytes!("../assets/welcome.png"),
+            "png",
+            80.,
+            white,
+        )?)?)
+    } else {
+        None
+    };
+    let view = View {
+        x: 0.,
+        y: 0.,
+        z: 1.,
+    };
+    let seq = Arc::new(AtomicUsize::new(0));
+    canvas.set_font(&opt.font);
+    let mut app = App {
+        win,
+        canvas,
+        logo,
+        art,
+        opt,
+        seq: seq.clone(),
+        tx: worker(events.create_proxy(), seq),
+        pic: None,
+        playback: None,
+        loading: false,
+        path: None,
+        files: vec![],
+        idx: 0,
+        details: Default::default(),
+        space: String::new(),
+        dims: (w as f32, h as f32),
+        peak,
+        turn: 0,
+        editor: None,
+        saving: None,
+        destination: None,
+        hdr_image: false,
+        view,
+        target: view,
+        spring: Spring::default(),
+        fit: true,
+        auto_size: true,
+        moving: false,
+        last: Instant::now(),
+        settings: false,
+        expanded: false,
+        page: 0,
+        tab: ui::PageTab::View,
+        update: Default::default(),
+        picker: None,
+        ctrl: false,
+        full: false,
+        running: false,
+        glass_check: Instant::now(),
+        err: None,
+        exit: false,
+        mouse: (-1., -1.),
+        drag: false,
+        slide: None,
+        hits: vec![],
+        hovered: Instant::now(),
+        click: None,
+    };
+    if let Some(out) = snap {
+        app.opt = Options::default();
+        app.opt.glass = false;
+        let flags = env::args().skip(3).collect::<Vec<_>>();
+        if let Some(f) = flags.iter().find_map(|s| s.strip_prefix("--font=")) {
+            app.canvas.set_font(f);
+            app.opt.font = f.into();
+        }
+        if flags.iter().any(|f| f == "--appearance") {
+            app.tab = ui::PageTab::Look;
+        }
+        if flags.iter().any(|f| f == "--about") {
+            app.tab = ui::PageTab::About;
+        }
+        app.settings = app.tab != ui::PageTab::View
+            || flags.iter().any(|f| f == "--settings" || f == "--fonts");
+        if flags.iter().any(|f| f == "--fonts") {
+            app.invoke(Act::ChooseFont)?;
+        }
+        app.opt.info = !flags.iter().any(|f| f == "--hide-info");
+        app.opt.dark = !flags.iter().any(|f| f == "--light");
+        if let Some(p) = flags.iter().find(|f| !f.starts_with("--")) {
+            let path = PathBuf::from(p);
+            app.path = Some(path.clone());
+            app.loaded(Loaded {
+                seq: 0,
+                files: vec![path.clone()],
+                result: read_photo(&path, app.output(), white),
+            });
+            app.expanded = flags.iter().any(|f| f == "--info");
+            app.draw(None)?;
+            app.center(true, false);
+        }
+        if flags.iter().any(|s| s == "--edit") {
+            app.begin_edit();
+            if flags.iter().any(|s| s == "--crop") {
+                let f = app.frame();
+                if let Some(e) = &mut app.editor {
+                    e.press(f, app.view.z, (f.0 + f.2 * 0.14, f.1 + f.3 * 0.15));
+                    e.update(f, app.view.z, (f.0 + f.2 * 0.82, f.1 + f.3 * 0.9));
+                    e.release();
+                }
+            }
+        }
+        if flags.iter().any(|s| s == "--save-as") {
+            app.invoke(Act::SaveAs)?;
+        }
+        app.draw(Some(&out))?;
         return Ok(());
-    };
-    #[cfg(feature = "qa")]
-    let files = Vec::<std::path::PathBuf>::new();
-    #[cfg(feature = "qa")]
-    let samples = library::samples(&dir)?;
-    #[cfg(not(feature = "qa"))]
-    let samples = Vec::<std::path::PathBuf>::new();
-    let shelf = library::load_shelf(&dir);
-    let initial = json!({
-        "version":update::VERSION,"prefs":library::read(&dir.join("preferences.json")),
-        "shelf":shelf,"session":library::read(&dir.join("session.json")),
-        "samples":samples,"files":files,"shell":shell::active()
-    });
-    #[cfg(feature = "qa")]
-    {
-        fs::write(
-            dir.join("测试资料/测试 图.png"),
-            include_bytes!("../assets/app.png"),
-        )?;
-        fs::write(dir.join("other.png"), include_bytes!("../assets/md.png"))?;
     }
-    let events = EventLoopBuilder::<Envelope>::with_user_event().build();
-    let proxy = events.create_proxy();
-    // One ordered writer across windows. Rendering and document workers stay window-local.
-    let (state_tx, state_rx) = mpsc::channel::<Envelope>();
-    let storage = proxy.clone();
-    let profile = dir.clone();
-    thread::spawn(move || {
-        let mut state = library::Library::default();
-        for (id, msg) in state_rx {
-            if let Msg::Call(v) = msg {
-                let result = state.work(&profile, &v);
-                let _ = storage.send_event((id, Msg::Send(reply(&v, result))));
-            }
-        }
-    });
-    let runtime = Runtime {
-        dir,
-        proxy,
-        #[cfg(feature = "qa")]
-        report,
-        #[cfg(feature = "qa")]
-        restore: arg == "--session-read",
-    };
-    let (mut active, first) = runtime.create(&events, initial)?;
-    let mut windows = HashMap::from([(active, first)]);
-    let mut pending = HashMap::<WindowId, (WindowId, Value)>::new();
-    let mut sessions = std::collections::BTreeMap::new();
-    #[cfg(not(feature = "qa"))]
-    let mut launch = Some((instance, active));
-    events.run(move |event, target, flow| {
-        *flow = ControlFlow::Wait;
-        let (id, event) = match event {
-            Event::UserEvent((from, msg)) => {
-                #[cfg(not(feature = "qa"))]
-                if let Msg::Launch(_) = msg {
-                    return windows.get_mut(&active).unwrap()(Event::UserEvent(msg), flow);
-                }
-                (from, Event::UserEvent(msg))
-            }
-            Event::WindowEvent {
-                window_id,
-                event: ref ev,
-                ..
-            } => {
-                if matches!(ev, WindowEvent::Focused(true)) && windows.contains_key(&window_id) {
-                    active = window_id;
-                }
-                (
-                    window_id,
-                    event.map_nonuser_event().unwrap_or_else(|_| unreachable!()),
-                )
-            }
-            _ => return,
-        };
-        if !windows.contains_key(&id) {
-            return;
-        }
-        if let Event::UserEvent(Msg::Call(mut v)) = event {
-            match s(&v, "op") {
-                #[cfg(not(feature = "qa"))]
-                "painted" if launch.is_some() => {
-                    let (primary, initial_id) = launch.take().unwrap();
-                    let proxy = runtime.proxy.clone();
-                    thread::spawn(move || {
-                        primary.listen(|paths| {
-                            proxy.send_event((initial_id, Msg::Launch(paths))).is_ok()
-                        })
-                    });
-                }
-                "focused" => {
-                    active = id;
-                    return;
-                }
-                "detach" => {
-                    let data = json!({
-                        "version":update::VERSION,"prefs":v["prefs"].take(),
-                        "shelf":library::load_shelf(&runtime.dir),"transfer":v["tab"].take(),
-                        "samples":[],"shell":shell::active()
-                    });
-                    match runtime.create(target, data) {
-                        Ok((child, window)) => {
-                            windows.insert(child, window);
-                            pending.insert(child, (id, json!({"id":v["id"]})));
-                            let proxy = runtime.proxy.clone();
-                            thread::spawn(move || {
-                                thread::sleep(std::time::Duration::from_secs(25));
-                                let _ =
-                                    proxy.send_event((child, Msg::Call(json!({"op":"timeout"}))));
-                            });
-                        }
-                        Err(err) => {
-                            let _ = runtime
-                                .proxy
-                                .send_event((id, Msg::Send(reply(&v, Err(err)))));
-                        }
-                    }
-                    return;
-                }
-                "accepted" | "timeout" => {
-                    if let Some((parent, req)) = pending.remove(&id) {
-                        let result = if v["ok"] == true {
-                            Ok(Value::Bool(true))
-                        } else {
-                            let _ = runtime
-                                .proxy
-                                .send_event((id, Msg::Call(json!({"op":"quit"}))));
-                            Err(anyhow::anyhow!(
-                                "无法分离标签，原标签已保留。{}",
-                                s(&v, "error")
-                            ))
-                        };
-                        let _ = runtime
-                            .proxy
-                            .send_event((parent, Msg::Send(reply(&req, result))));
-                    }
-                    return;
-                }
-                "session" | "preferences" | "shelf" => {
-                    if v["op"] == "shelf" {
-                        for &other in windows.keys().filter(|&&w| w != id) {
-                            let _ = runtime.proxy.send_event((
-                                other,
-                                Msg::Send(
-                                    json!({"event":"shelf","path":v["path"],"data":v["data"]}),
-                                ),
-                            ));
-                        }
-                    }
-                    if v["op"] == "session" {
-                        sessions.insert(id, v["data"].take());
-                        v["data"] = merged_session(sessions.values(), &sessions[&id]);
-                    }
-                    let _ = state_tx.send((id, Msg::Call(v)));
-                    return;
-                }
-                _ => {}
-            }
-            windows.get_mut(&id).unwrap()(Event::UserEvent(Msg::Call(v)), flow);
-            if *flow == ControlFlow::Exit {
-                windows.remove(&id);
-                sessions.remove(&id);
-                if let Some((parent, req)) = pending.remove(&id) {
-                    let _ = runtime.proxy.send_event((
-                        parent,
-                        Msg::Send(reply(&req, Err(anyhow::anyhow!("新窗口已关闭")))),
-                    ));
-                }
-                if !windows.is_empty() {
-                    *flow = ControlFlow::Wait;
-                    if active == id {
-                        active = *windows.keys().next().unwrap();
-                    }
-                }
-            }
-        } else {
-            windows.get_mut(&id).unwrap()(event, flow);
-        }
-    })
-}
-
-// A restored session opens as a single strip, keeping each window's tab order.
-fn merged_session<'a>(sessions: impl Iterator<Item = &'a Value>, current: &Value) -> Value {
-    let mut seen = std::collections::HashSet::new();
-    let paths: Vec<_> = sessions
-        .flat_map(|s| s["paths"].as_array().into_iter().flatten())
-        .filter(|path| seen.insert(path.as_str().unwrap_or_default().to_lowercase()))
-        .collect();
-    json!({"paths":paths,"active":current["active"]})
-}
-
-type Envelope = (WindowId, Msg);
-type Handler = Box<dyn FnMut(Event<'_, Msg>, &mut ControlFlow)>;
-#[derive(Clone)]
-struct Sender(WindowId, EventLoopProxy<Envelope>);
-impl Sender {
-    fn send_event(&self, msg: Msg) -> Result<(), ()> {
-        self.1.send_event((self.0, msg)).map_err(|_| ())
+    if diagnostic {
+        app.settings = path.is_none();
     }
-}
-struct Runtime {
-    dir: PathBuf,
-    proxy: EventLoopProxy<Envelope>,
-    #[cfg(feature = "qa")]
-    report: PathBuf,
-    #[cfg(feature = "qa")]
-    restore: bool,
-}
-impl Runtime {
-    fn create(
-        &self,
-        events: &EventLoopWindowTarget<Envelope>,
-        mut initial: Value,
-    ) -> Result<(WindowId, Handler)> {
-        let dir = &self.dir;
-        let detached = initial["transfer"].is_object();
-        #[cfg(feature = "qa")]
-        let report = self.report.clone();
-        #[cfg(feature = "qa")]
-        let restore = self.restore;
-        let win = WindowBuilder::new()
-            .with_visible(false)
-            .with_title("GlassReader")
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_no_redirection_bitmap(true)
-            .with_drag_and_drop(true)
-            .with_window_icon(Icon::from_resource(1, None).ok())
-            .with_inner_size(LogicalSize::new(1160., 764.))
-            .with_min_inner_size(LogicalSize::new(780., 540.))
-            .build(events)?;
-        if let Some(m) = win.current_monitor() {
-            let sz = m.size();
-            let pos = m.position();
-            let sc = m.scale_factor();
-            let w = (sz.width as f64 / sc - 36.).clamp(780., 1160.);
-            let h = (sz.height as f64 / sc - 94.).clamp(540., 764.);
-            win.set_inner_size(LogicalSize::new(w, h));
-            win.set_outer_position(tao::dpi::PhysicalPosition::new(
-                pos.x + (sz.width as i32 - (w * sc) as i32) / 2,
-                pos.y + ((sz.height as i32 - (h * sc) as i32) / 2 - 18).max(0),
-            ));
-        }
-        if detached {
-            // Place the new window near the drop, constrained to the destination monitor.
-            let mut pt = windows_sys::Win32::Foundation::POINT::default();
-            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } != 0 {
-                use windows_sys::Win32::Graphics::Gdi::{
-                    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-                };
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if unsafe {
-                    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut info)
-                } != 0
-                {
-                    let work = info.rcWork;
-                    let outer = win.outer_size();
-                    win.set_outer_position(tao::dpi::PhysicalPosition::new(
-                        (pt.x - 180)
-                            .clamp(work.left, (work.right - outer.width as i32).max(work.left)),
-                        (pt.y - 64)
-                            .clamp(work.top, (work.bottom - outer.height as i32).max(work.top)),
-                    ));
-                }
-            }
-        }
-        let id = win.id();
-        let sender = Sender(id, self.proxy.clone());
-        let hwnd = win.hwnd();
-        // Warm up the renderer concurrently with WebView2 creation.
-        let mut cloaked = initial["prefs"]["glass"] != false && glass::opening(hwnd, true);
-        if cloaked {
-            win.set_visible(true);
-        }
-        glass::look(hwnd, &initial["prefs"]);
-        let ipc = sender.clone();
-        let dropper = ipc.clone();
-        let mut ctx = WebContext::new(Some(dir.join("WebView2")));
-        let html = include_str!("../ui/index.html")
-            .replace("/*css*/", include_str!("../ui/style.css"))
-            .replace(
-                "LAKE_IMAGE",
-                &STANDARD.encode(include_bytes!("../assets/lake.jpg")),
-            )
-            .replace("<!--logo-->", include_str!("../assets/app.svg"))
-            .replace("<!--md-->", include_str!("../assets/md.svg"))
-            .replace("/*icons*/", include_str!("../ui/icons.js"))
-            .replace(
-                "/*vendor*/",
-                concat!(
-                    include_str!("../ui/marked.js"),
-                    "\n",
-                    include_str!("../ui/purify.js"),
-                    "\n"
-                ),
-            )
-            .replace(
-                "/*app*/",
-                concat!(
-                    include_str!("../ui/app.js"),
-                    "\n",
-                    include_str!("../ui/study.js"),
-                    "\n",
-                    include_str!("../ui/tabs.js"),
-                    "\n",
-                    include_str!("../ui/marks.js"),
-                    "\ninit();"
-                ),
-            );
-        let first = std::cell::Cell::new(true);
-        let resources = resources::Resources::default();
-        let web = WebViewBuilder::new_with_web_context(&mut ctx)
-            .with_transparent(true)
-            .with_navigation_handler(move |url| {
-                url == "about:blank" || (url.starts_with("data:text/html") && first.replace(false))
-            })
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_asynchronous_custom_protocol("grasset".into(), resources.handler())
-            .with_html(html)
-            .with_hotkeys_zoom(false)
-            .with_browser_accelerator_keys(false)
-            .with_general_autofill_enabled(false)
-            .with_drag_drop_handler(move |e| {
-                let v = match e {
-                    DragDropEvent::Enter { .. } => json!({"event":"drag"}),
-                    DragDropEvent::Leave => json!({"event":"leave"}),
-                    DragDropEvent::Drop { paths, .. } => json!({"event":"drop","paths":paths}),
-                    _ => return true,
-                };
-                let _ = dropper.send_event(Msg::Send(v));
-                true
-            })
-            .with_ipc_handler(move |r| {
-                if let Ok(v) = serde_json::from_str(r.body()) {
-                    let _ = ipc.send_event(Msg::Call(v));
-                }
-            })
-            .build(&win)?;
-        // Keep large shelf cover decodes off the document and annotation queue.
-        let (cover_tx, cover_rx) = mpsc::channel::<Value>();
-        let cover_proxy = sender.clone();
-        thread::spawn(move || {
-            let _apt = paper::Apartment::enter();
-            for v in cover_rx {
-                let result = library::cover(std::path::Path::new(s(&v, "path")));
-                if cover_proxy
-                    .send_event(Msg::Send(reply(&v, result)))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        let (ocr_tx, ocr_rx) = mpsc::channel::<Value>();
-        let recognition = resources.clone();
-        let ocr_proxy = sender.clone();
-        thread::spawn(move || {
-            let _apt = paper::Apartment::enter();
-            for v in ocr_rx {
-                let result = recognition.words(
-                    v["token"].as_u64().unwrap_or(0),
-                    v["index"].as_u64().unwrap_or(0) as u32,
-                    v["lang"] == "en",
-                );
-                if ocr_proxy.send_event(Msg::Send(reply(&v, result))).is_err() {
-                    break;
-                }
-            }
-        });
-        let (tx, rx) = mpsc::channel::<Value>();
-        let proxy = sender.clone();
-        let folder = dir.clone();
-        thread::spawn(move || {
-            let _apt = paper::Apartment::enter();
-            let mut lib = library::Library::new(resources);
-            for v in rx {
-                let result = lib.work(&folder, &v);
-                if proxy.send_event(Msg::Send(reply(&v, result))).is_err() {
-                    break;
-                }
-            }
-        });
-        let background = sender;
-        let mut minimized = false;
-        let mut closing = false;
-        Ok((
-            id,
-            Box::new(move |event, flow| {
-                *flow = ControlFlow::Wait;
-                let _keep = &ctx;
-                let send = |v: Value| {
-                    let _ = web.evaluate_script(&format!("window.receive?.({v})"));
-                };
-                let mut v = match event {
-                    #[cfg(not(feature = "qa"))]
-                    Event::UserEvent(Msg::Launch(paths)) => {
-                        if !closing {
-                            win.set_minimized(false);
-                            win.set_focus();
-                            rf_glass::shown(hwnd);
-                            send(json!({"event":"launch","paths":paths}));
+    if let Some(path) = path {
+        app.load(path)
+    }
+    if diagnostic {
+        app.win.set_focus();
+    }
+    let shown = Instant::now();
+    let prepared_ms = start.elapsed().as_millis();
+    let mut reveal_ms = None;
+    let mut first_glass_ms = None;
+    let mut reveal_size = None;
+    let mut frames = 0;
+    let mut times = Vec::<f64>::new();
+    let mut stamp = start;
+    app.win.request_redraw();
+    let mut poll = shown + Duration::from_millis(2200);
+    let mut placement_due = None;
+    let mut tooltip = false;
+    let handler = move |event: Event<'_, Loaded>,
+                        _: &tao::event_loop::EventLoopWindowTarget<Loaded>,
+                        flow: &mut ControlFlow| {
+        match event {
+            Event::WindowEvent { event, .. } => {
+                match event {
+                    WindowEvent::CloseRequested => app.exit = app.saving.is_none(),
+                    WindowEvent::DroppedFile(_) if app.editor.is_some() => return,
+                    WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
+                        if app.saving.is_some() =>
+                    {
+                        return;
+                    }
+                    WindowEvent::DroppedFile(p) => {
+                        app.settings = false;
+                        app.picker = None;
+                        app.load(p)
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        let p = position.to_logical::<f32>(app.win.scale_factor());
+                        app.cursor(p.x, p.y);
+                        tooltip = false
+                    }
+                    WindowEvent::CursorLeft { .. } if !app.drag && app.slide.is_none() => {
+                        app.mouse = (-1., -1.)
+                    }
+                    WindowEvent::MouseInput {
+                        state: ElementState::Pressed,
+                        button: MouseButton::Left,
+                        ..
+                    } => app.press(),
+                    WindowEvent::MouseInput {
+                        state: ElementState::Released,
+                        button: MouseButton::Left,
+                        ..
+                    }
+                    | WindowEvent::Focused(false) => {
+                        if matches!(event, WindowEvent::Focused(false)) {
+                            app.ctrl = false;
                         }
-                        return;
-                    }
-                    Event::UserEvent(Msg::Reveal) => {
-                        if cloaked {
-                            glass::opening(hwnd, false);
-                            cloaked = false;
-                            if !closing {
-                                win.set_focus();
-                                rf_glass::shown(hwnd);
-                            }
+                        app.drag = false;
+                        if let Some(e) = &mut app.editor {
+                            e.release();
                         }
-                        return;
-                    }
-                    Event::WindowEvent {
-                        event: WindowEvent::CursorEntered { .. },
-                        ..
-                    } => {
-                        rf_glass::pointer_over(hwnd);
-                        return;
-                    }
-                    Event::WindowEvent {
-                        event: WindowEvent::Focused(true),
-                        ..
-                    } => {
-                        if !closing {
-                            rf_glass::shown(hwnd);
+                        if app.slide.take().is_some() {
+                            app.save()
                         }
-                        return;
                     }
-                    Event::WindowEvent {
-                        event: WindowEvent::Resized(size),
-                        ..
-                    } => {
-                        let now = size.width == 0 || size.height == 0 || win.is_minimized();
-                        if minimized && !now && !closing {
-                            rf_glass::shown(hwnd);
+                    WindowEvent::ModifiersChanged(state) => app.ctrl = state.control_key(),
+                    WindowEvent::MouseWheel { delta, .. } => app.wheel(match delta {
+                        MouseScrollDelta::LineDelta(_, n) => n,
+                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / 100.,
+                        _ => 0.,
+                    }),
+                    WindowEvent::KeyboardInput { event, .. }
+                        if event.state == ElementState::Pressed =>
+                    {
+                        app.key(event.physical_key, event.text)
+                    }
+                    WindowEvent::Resized(_)
+                    | WindowEvent::Moved(_)
+                    | WindowEvent::ScaleFactorChanged { .. } => {
+                        if !automated && !app.full && app.opt.remember {
+                            placement_due = Some(Instant::now() + Duration::from_millis(160));
                         }
-                        minimized = now;
-                        return;
                     }
-                    Event::WindowEvent {
-                        event: WindowEvent::CloseRequested,
-                        ..
-                    } => {
-                        send(json!({"event":"close"}));
-                        return;
-                    }
-                    Event::WindowEvent {
-                        event: WindowEvent::DroppedFile(path),
-                        ..
-                    } => {
-                        send(json!({"event":"drop","paths":[path]}));
-                        return;
-                    }
-                    Event::WindowEvent {
-                        event: WindowEvent::HoveredFile(_),
-                        ..
-                    } => {
-                        send(json!({"event":"drag"}));
-                        return;
-                    }
-                    Event::WindowEvent {
-                        event: WindowEvent::HoveredFileCancelled,
-                        ..
-                    } => {
-                        send(json!({"event":"leave"}));
-                        return;
-                    }
-                    Event::UserEvent(Msg::Send(r)) => {
-                        send(r);
-                        return;
-                    }
-                    Event::UserEvent(Msg::Call(v)) => v,
                     _ => return,
-                };
-                let data = match s(&v, "op") {
-                    "browse" => {
-                        send(reply(
-                            &v,
-                            update::browse(v["releases"] == true).map(|_| Value::Null),
-                        ));
-                        return;
+                }
+                app.win.request_redraw();
+            }
+            Event::UserEvent(l) => {
+                app.loaded(l);
+                app.win.request_redraw()
+            }
+            Event::RedrawRequested(_) => {
+                if let Err(e) = app.draw(None) {
+                    app.exit = true;
+                    error(&e.to_string())
+                }
+                if opening
+                    && (app.running
+                        || !app.opt.glass
+                        || matches!(rf_glass::state(hwnd), rf_glass::GlassState::Failed(_))
+                        || shown.elapsed() >= Duration::from_millis(300))
+                    && (!app.loading || shown.elapsed() >= Duration::from_millis(100))
+                {
+                    rf_glass::set_opening(hwnd, false);
+                    windowing::cloak(hwnd, false);
+                    opening = false;
+                    reveal_ms = Some(start.elapsed().as_millis());
+                    reveal_size = Some(app.dims);
+                }
+                if diagnostic
+                    && start.elapsed().as_secs_f32() > 1.0
+                    && (app.running || start.elapsed().as_secs() > 5)
+                    && !app.loading
+                {
+                    if frames > 0 {
+                        times.push(stamp.elapsed().as_secs_f64() * 1000.);
                     }
-                    "updates" => {
-                        let proxy = background.clone();
-                        thread::spawn(move || {
-                            let _ = proxy.send_event(Msg::Send(reply(&v, update::check())));
-                        });
-                        return;
+                    stamp = Instant::now();
+                    if frames % 25 == 0 {
+                        app.zoom(if frames % 50 == 0 { 2. } else { -2. })
                     }
-                    "cover" => {
-                        let _ = cover_tx.send(v);
-                        return;
-                    }
-                    "words" => {
-                        let _ = ocr_tx.send(v);
-                        return;
-                    }
-                    "init" => {
-                        win.set_visible(true);
-                        rf_glass::shown(hwnd);
-                        #[cfg(feature = "qa")]
-                        if detached {
-                            let _ = web.evaluate_script(include_str!("../tools/detach-qa.js"));
-                        } else {
-                            let _ = web.evaluate_script(if restore {
-                                include_str!("../tools/restore-qa.js")
-                            } else {
-                                include_str!("../tools/qa.js")
-                            });
-                        }
-                        initial.take()
-                    }
-                    "painted" => {
-                        if cloaked {
-                            let proxy = background.clone();
-                            thread::spawn(move || {
-                                // Bounded wait even if desktop capture is unavailable.
-                                let start = std::time::Instant::now();
-                                while start.elapsed().as_millis() < 180
-                                    && rf_glass::present_seq(hwnd) == 0
-                                    && matches!(
-                                        rf_glass::state(hwnd),
-                                        rf_glass::GlassState::Starting
-                                            | rf_glass::GlassState::Running
-                                    )
-                                {
-                                    thread::sleep(std::time::Duration::from_millis(5));
-                                }
-                                #[cfg(feature = "qa")]
-                                let _ = proxy.send_event(Msg::Send(json!({
-                                    "event":"firstPaint", "frames":rf_glass::present_seq(hwnd),
-                                    "elapsed":start.elapsed().as_millis()
-                                })));
-                                let _ = proxy.send_event(Msg::Reveal);
-                            });
-                        }
-                        return;
-                    }
-                    "min" => {
-                        win.set_minimized(true);
-                        return;
-                    }
-                    "max" => {
-                        win.set_maximized(!win.is_maximized());
-                        return;
-                    }
-                    "drag" => {
-                        let _ = win.drag_window();
-                        return;
-                    }
-                    "resize" => {
-                        use ResizeDirection::*;
-                        let d = match s(&v, "dir") {
-                            "n" => North,
-                            "s" => South,
-                            "e" => East,
-                            "w" => West,
-                            "ne" => NorthEast,
-                            "nw" => NorthWest,
-                            "sw" => SouthWest,
-                            _ => SouthEast,
-                        };
-                        if !win.is_maximized() {
-                            let _ = win.drag_resize_window(d);
-                        }
-                        return;
-                    }
-                    "defaults" => {
-                        send(reply(&v, associations::choose().map(|_| Value::Null)));
-                        return;
-                    }
-                    "hide" => {
-                        closing = true;
-                        #[cfg(feature = "qa")]
-                        let hide_time = std::time::Instant::now();
-                        win.set_visible(false);
-                        #[cfg(feature = "qa")]
-                        {
-                            let visible = unsafe {
-                                windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(
-                                    hwnd as _,
-                                )
-                            } != 0;
-                            let data = json!({"visible":visible,"hideMicros":hide_time.elapsed().as_micros()});
-                            let _ = fs::write(report.join("close.json"), data.to_string());
-                        }
-                        rf_glass::detach(hwnd);
-                        return;
-                    }
-                    "restore" => {
-                        closing = false;
-                        win.set_visible(true);
-                        glass::look(hwnd, &v);
-                        return;
-                    }
-                    "quit" => {
-                        if !closing {
-                            win.set_visible(false);
-                            rf_glass::detach(hwnd);
-                        }
-                        *flow = ControlFlow::Exit;
-                        return;
-                    }
-                    "look" => {
-                        glass::look(hwnd, &v);
-                        glass::status(hwnd)
-                    }
-                    "status" => {
-                        let mut st = glass::status(hwnd);
-                        st["visible"] = json!(win.is_visible());
-                        st["min"] = json!(win.is_minimized());
-                        st["focus"] = json!(win.is_focused());
-                        st
-                    }
-                    "fonts" => json!(glass::fonts()),
-                    "shell" => {
-                        send(reply(
-                            &v,
-                            shell::set(v["on"] == true).map(|_| json!(shell::active())),
-                        ));
-                        return;
-                    }
-                    "pick" => json!(
-                        rfd::FileDialog::new()
-                            .set_parent(&win)
-                            .add_filter("阅读文件", &["pdf", "epub", "md", "markdown"])
-                            .pick_files()
-                    ),
-                    "save" => {
-                        if v["as"] == true {
-                            let Some(dest) = rfd::FileDialog::new()
-                                .set_parent(&win)
-                                .set_file_name(s(&v, "name"))
-                                .add_filter("Markdown", &["md", "markdown"])
-                                .save_file()
-                            else {
-                                send(reply(&v, Ok(Value::Null)));
-                                return;
-                            };
-                            if v["reserved"].as_array().is_some_and(|paths| {
-                                paths.iter().any(|item| {
-                                    item.as_str().is_some_and(|p| {
-                                        p.to_lowercase() == dest.to_string_lossy().to_lowercase()
-                                    })
-                                })
-                            }) {
-                                send(reply(
-                                    &v,
-                                    Err(anyhow::anyhow!("目标文件已在另一个标签中打开")),
-                                ));
-                                return;
+                    frames += 1;
+                    if frames == 151 {
+                        times.sort_by(f64::total_cmp);
+                        app.center(true, false);
+                        // Exercise Ctrl+wheel through the same dispatch as interactive viewing.
+                        let vertical_pan = app.pic.is_some().then(|| {
+                            let z = app.view.z;
+                            app.mouse = (-1., -1.);
+                            app.opt.centered = true;
+                            app.ctrl = true;
+                            app.wheel(-1.);
+                            for _ in 0..60 {
+                                app.spring.step(&mut app.view, app.target, 1. / 60.);
                             }
-                            v["path"] = json!(dest)
-                        } else {
-                            v["path"] = Value::Null
+                            let moved = app.view.y < 0. && app.view.z == z && app.view.x == 0.;
+                            app.ctrl = false;
+                            app.center(true, false);
+                            moved
+                        });
+                        let _ = app.draw(Some(Path::new("diagnostic.png")));
+                        let mut cloaked = 0u32;
+                        unsafe {
+                            let _ = DwmGetWindowAttribute(
+                                HWND(hwnd as _),
+                                DWMWA_CLOAKED,
+                                (&raw mut cloaked).cast(),
+                                4,
+                            );
                         }
-                        let _ = tx.send(v);
-                        return;
+                        let _=fs::write("diagnostic.json",serde_json::json!({
+                            "visible":app.win.is_visible(),"minimized":app.win.is_minimized(),"glass_presents":rf_glass::present_seq(hwnd),
+                            "cloaked":cloaked, "prepared_ms":prepared_ms,"reveal_ms":reveal_ms, "glass_ms":first_glass_ms,
+                            "reveal_size":reveal_size,"maximized":app.win.is_maximized(), "animation_frames":app.playback.as_ref().map_or(0,|p|p.frames),
+                            "ctrl_wheel_vertical":vertical_pan,"initial_scale":app.view.z*app.canvas.dpi,
+                            "rf_glass":format!("{:?}",rf_glass::state(hwnd)),"mode":format!("{:?}",rf_glass::capture_mode()),
+                            "peak_nits":app.peak,"sdr_white_nits":app.canvas.white*80.,
+                            "red_max_scrgb":app.canvas.max_readback.get(),"image":app.pic.as_ref().map(|b|(b.w,b.h)),
+                            "color":app.space,"error":app.err,"fps":150000./times.iter().sum::<f64>(),"p95_ms":times[142],"window":app.dims,"dpi":app.canvas.dpi
+                        }).to_string());
+                        app.exit = true;
                     }
-                    "title" => {
-                        win.set_title(s(&v, "text"));
-                        return;
+                }
+            }
+            Event::MainEventsCleared => {
+                let now = Instant::now();
+                if let Some(rx) = &app.saving {
+                    match rx.try_recv() {
+                        Err(mpsc::TryRecvError::Empty) => {
+                            *flow = ControlFlow::WaitUntil(now + Duration::from_millis(25));
+                            return;
+                        }
+                        result => {
+                            app.saving = None;
+                            app.win.set_cursor_icon(CursorIcon::Default);
+                            match result {
+                                Ok(Ok(path)) => app.load(path),
+                                Ok(Err(e)) => error(&format!("保存失败，未替换图片。\n{e:#}")),
+                                Err(_) => error("保存线程已停止"),
+                            }
+                            app.win.request_redraw();
+                        }
                     }
-                    #[cfg(feature = "qa")]
-                    "shot" => {
-                        let _ = capture::snapshot(&web, &report, s(&v, "name"));
-                        return;
+                }
+                if app.update.poll() {
+                    app.win.request_redraw();
+                }
+                if placement_due.is_some_and(|due| now >= due) {
+                    if app.opt.remember && !app.full {
+                        windowing::save(&app.win);
                     }
-                    #[cfg(feature = "qa")]
-                    "report" => {
-                        let _ = fs::write(
-                            report.join(if detached { "detached.json" } else { "qa.json" }),
-                            v["data"].to_string(),
-                        );
-                        return;
+                    placement_due = None;
+                }
+                let running = app.opt.glass
+                    && matches!(rf_glass::state(hwnd), rf_glass::GlassState::Running)
+                    && rf_glass::present_seq(hwnd) > 0;
+                if app.running != running {
+                    app.running = running;
+                    if running {
+                        first_glass_ms.get_or_insert(start.elapsed().as_millis());
                     }
-                    _ => {
-                        let _ = tx.send(v);
-                        return;
+                    app.win.request_redraw();
+                }
+                if opening {
+                    app.win.request_redraw();
+                }
+                if now >= poll {
+                    let (peak, white) = draw::display(hwnd);
+                    if app.editor.is_none() && (peak != app.peak || white != app.canvas.white) {
+                        app.peak = peak;
+                        app.canvas.white = white;
+                        if let Some(path) = app.path.clone() {
+                            app.load(path)
+                        }
+                        app.win.request_redraw()
                     }
+                    poll = now + Duration::from_millis(2200);
+                }
+                let animation_due = if app.editor.is_none() && !app.win.is_minimized() {
+                    app.playback
+                        .as_mut()
+                        .and_then(|p| p.tick(now, &app.canvas, &app.win))
+                } else {
+                    None
                 };
-                send(reply(&v, Ok(data)))
-            }),
-        ))
-    }
+                let tip = app.hovered + Duration::from_millis(460);
+                if !tooltip && now >= tip {
+                    tooltip = true;
+                    app.win.request_redraw()
+                }
+                if diagnostic || app.moving {
+                    app.win.request_redraw();
+                    *flow = ControlFlow::Poll
+                } else {
+                    let mut wake = if tooltip { poll } else { poll.min(tip) };
+                    if matches!(app.update, update::Check::Pending(_)) {
+                        wake = wake.min(now + Duration::from_millis(80));
+                    }
+                    if let Some(due) = placement_due {
+                        wake = wake.min(due);
+                    }
+                    if opening
+                        || (app.opt.glass
+                            && !running
+                            && app.glass_check.elapsed() < Duration::from_secs(3))
+                    {
+                        wake = wake.min(now + Duration::from_millis(8));
+                    }
+                    *flow = ControlFlow::WaitUntil(animation_due.map_or(wake, |due| wake.min(due)))
+                }
+            }
+            Event::LoopDestroyed => rf_glass::detach(hwnd),
+            _ => (),
+        }
+        if app.exit {
+            if !automated && app.opt.remember && !app.full {
+                windowing::save(&app.win);
+            }
+            rf_glass::set_opening(hwnd, false);
+            *flow = ControlFlow::Exit
+        }
+    };
+    events.run(handler)
 }
 
 #[test]
-fn combined_session_keeps_tab_order_without_duplicate_paths() {
-    let a = json!({"paths":["A.md","B.epub"],"active":"B.epub"});
-    let b = json!({"paths":["C.pdf","a.md"],"active":"C.pdf"});
-    assert_eq!(
-        merged_session([&a, &b].into_iter(), &b),
-        json!({"paths":["A.md","B.epub","C.pdf"],"active":"C.pdf"})
-    );
+fn preferences_upgrade_and_roundtrip() {
+    let mut opt: Options = serde_json::from_str(
+        r#"{"dark":false,"glass":true,"params":[60,61,62,63,64],"hdr":false}"#,
+    )
+    .unwrap();
+    assert!(!opt.dark && opt.glass && !opt.hdr && opt.info && !opt.centered && opt.remember);
+    assert_eq!(opt.params[1], 61.);
+    assert_eq!(opt.font, DEFAULT_FONT);
+    opt.info = false;
+    opt.centered = true;
+    opt.startup = Startup::Maximized;
+    opt.font = "宋体".into();
+    let saved: Options = serde_json::from_slice(&serde_json::to_vec(&opt).unwrap()).unwrap();
+    assert!(saved.centered && !saved.info);
+    assert_eq!(saved.font, "宋体");
+    assert_eq!(saved.startup, Startup::Maximized);
 }

@@ -1,0 +1,8 @@
+[package]
+name="paper"
+version.workspace=true
+edition="2024"
+[dependencies]
+anyhow="1"
+serde = {version="1",features=["derive"]}
+windows = {version="0.62",features=["Data_Pdf","Media_Ocr","Globalization","Graphics_Imaging","Storage_Streams","Win32_System_WinRT"]}

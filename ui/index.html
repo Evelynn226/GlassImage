@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: http://grasset.localhost; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>GlassReader</title>
+<style>/*css*/</style></head><body>
+<header>
+<div id="brand"><!--logo-->GlassReader</div>
+<div id="breadcrumbs"></div>
+<label id="search"><i data-i="search"></i><input id="query" placeholder="搜索书架" maxlength="120"><kbd>Ctrl K</kbd></label>
+<div class="grow"></div>
+<button id="available" hidden title="查看新版本"></button><button id="choose" title="打开文件  Ctrl+O"><i data-i="folder-open"></i>打开文件</button>
+<button id="theme" title="切换明暗主题"></button><button id="settings" title="设置" data-i="settings-2"></button>
+<div class="divider"></div>
+<button class="caption" title="最小化" id="min" data-i="minus"></button>
+<button class="caption" title="最大化或还原" id="max" data-i="square"></button>
+<button class="caption" title="关闭" id="close" data-i="x"></button>
+</header>
+<nav id="tabs" aria-label="已打开的文档" hidden>
+<button id="shelfTab" title="书架"><i data-i="library"></i>书架</button>
+<div id="tabList" role="tablist"></div><button id="newTab" title="打开新标签  Ctrl+O" data-i="plus"></button>
+</nav>
+<div id="home">
+<aside id="nav">
+<label>个人书架</label>
+<div id="sections"></div>
+<div class="rule"></div>
+<label>文件类型</label>
+<div id="formats"></div>
+<div class="grow"></div>
+<button id="aboutBtn"><i data-i="circle-help"></i>关于与更新</button>
+<button id="options"><i data-i="settings"></i>阅读设置</button>
+</aside>
+<main id="shelf">
+<div id="inner">
+<section id="hero"></section>
+<div id="bar"><h2 id="section"></h2><span id="total"></span><div class="grow"></div>
+<button id="grid" title="封面视图" data-i="layout-grid"></button>
+<button id="list" title="列表视图" data-i="list"></button></div>
+<div id="cards"></div>
+</div>
+</main>
+</div>
+<div id="reader" hidden>
+<div id="toolbar"></div>
+<div id="body">
+<aside id="toc" hidden></aside>
+<div id="view">
+<div id="pdf" hidden></div>
+<div id="epub" hidden><article id="chapter"></article></div>
+<div id="md" hidden><textarea id="editor" spellcheck="false" aria-label="Markdown 源码"></textarea><article id="preview"></article></div>
+</div>
+<aside id="study" hidden>
+<div class="row"><b>学习笔记</b><div class="grow"></div><button id="undoMark" title="撤销 Ctrl+Z" data-i="undo-2"></button><button id="redoMark" title="重做 Ctrl+Y" data-i="redo-2"></button><button id="hideStudy" data-i="x" title="收起"></button></div>
+<div id="tools">
+<button data-tool="" title="移动、调整大小、编辑"><i data-i="mouse-pointer-2"></i>选择</button>
+<button data-tool="highlight"><i data-i="highlighter"></i>高亮</button>
+<button data-tool="underline"><i data-i="underline"></i>下划线</button>
+<button data-tool="strike"><i data-i="strikethrough"></i>删除线</button>
+<button data-tool="note"><i data-i="notebook-pen"></i>批注</button>
+<button data-tool="text"><i data-i="type"></i>文字</button>
+<button data-tool="box"><i data-i="square"></i>矩形</button>
+<button data-tool="ellipse"><i data-i="circle"></i>椭圆</button>
+<button data-tool="pen"><i data-i="pen-line"></i>画笔</button>
+</div>
+<div class="inkRow row"><div id="inks" class="row"></div><input id="inkColor" type="color" title="自定义颜色"></div>
+<p id="toolHint"></p>
+<div class="row"><button id="selectMode"><i data-i="scan-text"></i>选词复制</button>
+<select id="language" aria-label="OCR 语言"><option value="zh">简体中文</option><option value="en">English</option></select></div>
+<div class="row"><button id="reflow"><i data-i="align-left"></i>纯文本</button><select id="pdfFont" aria-label="阅读与批注字体"></select></div>
+<div class="row"><span id="marksTitle"></span><div class="grow"></div><button id="pageNote"><i data-i="plus"></i>本页笔记</button></div>
+<input id="searchMarks" type="search" placeholder="搜索笔记、摘录或类型" aria-label="搜索笔记"><div id="markList"></div>
+<small>自动保存到本机，原 PDF 保持不变</small>
+</aside>
+</div>
+</div>
+<footer><div class="grow"></div><span id="info"></span></footer>
+<div id="shade" hidden></div><aside id="drawer" hidden></aside>
+<div id="toast" hidden></div><div id="drop" hidden>松开以打开文件</div>
+<dialog id="confirm"><h3>是否保存对文稿的修改？</h3><p></p><form method="dialog" class="row"><button value="discard">放弃更改</button><div class="grow"></div><button value="cancel">取消</button><button value="save" class="primary">保存</button></form></dialog>
+<dialog id="about">
+<div class="row"><h3>关于 GlassReader</h3><div class="grow"></div><button id="closeAbout" data-i="x" title="关闭"></button></div>
+<div class="appInfo row"><!--logo--><div><b>GlassReader</b><div id="version"></div></div></div>
+<p id="updateStatus" role="status">本地阅读 PDF、EPUB 与 Markdown。可在阅读设置中管理自动检查更新。</p>
+<div class="row"><button id="homepage"><i data-i="house"></i>项目主页</button><div class="grow"></div>
+<button id="releases" hidden>前往下载</button><button class="primary" id="checkUpdates">检查更新</button></div>
+</dialog>
+<dialog id="annotation">
+<div class="row"><h3 id="noteTitle"></h3><div class="grow"></div><button id="closeNote" data-i="x" title="取消"></button></div>
+<textarea id="noteBody" maxlength="5000" placeholder="写下你的想法…" aria-label="笔记内容"></textarea>
+<div class="row noteStyle"><select id="noteFont" aria-label="批注字体"></select><select id="noteSize" aria-label="字号"></select><input type="color" id="noteColor" title="颜色"></div>
+<div class="row" id="appearance">
+<button id="boldNote" title="加粗" data-i="bold"></button><button id="italicNote" title="斜体" data-i="italic"></button>
+<label id="strokeLabel">线宽 <select id="strokeSize" aria-label="线宽"></select></label>
+<label for="noteOpacity">不透明度</label><input type="range" id="noteOpacity" min="10" max="100"><output id="opacityText"></output></div>
+<div class="row"><button id="deleteNote"><i data-i="trash-2"></i>删除</button><div class="grow"></div><button id="saveNote" class="primary">保存</button></div>
+</dialog>
+<div id="selectionBar" class="row" hidden><button id="copyWords" title="复制 Ctrl+C"><i data-i="copy"></i>复制</button>
+<button id="markWords" title="高亮 H"><i data-i="highlighter"></i>高亮</button><button id="underlineWords" data-i="underline" title="下划线 U"></button><button id="strikeWords" data-i="strikethrough" title="删除线 S"></button><button id="noteWords" title="批注 N"><i data-i="notebook-pen"></i>批注</button></div>
+<template id="mdicon"><!--md--></template>
+<script>/*icons*/</script>
+<script>/*vendor*/</script>
+<script>/*app*/</script>
+</body></html>

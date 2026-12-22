@@ -1,44 +1,42 @@
-[package]
-name = "GlassImage"
-version = "0.2.0"
-edition = "2024"
-
 [workspace]
-members = ["codec","thumb","setup"]
-exclude = ["vendor/avif-decode"]
-resolver = "3"
+members = ["epub-core","thumbnail","engine"]
+resolver = "2"
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+[package]
+name = "GlassReader"
+version.workspace = true
+edition = "2024"
+description = "GlassReader · 本地阅读器"
 
 [dependencies]
-glass-codec = {path="codec"}
 anyhow = "1"
-tempfile = "3"
-self-replace = "1.5"
-kamadak-exif = "0.6.2"
-rf-glass = {git="https://github.com/gelenmedya/rustyfiles", rev="ee3d5d1fde5d259fd787820e1b62669b80d6f0e1"}
-tao = "0.38"
+image = {version="0.25",default-features=false,features=["jpeg","png","gif","webp","bmp"]}
+percent-encoding = "2"
+base64 = "0.22"
+folio-epub = { path = "epub-core" }
+paper = { path = "engine" }
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "7adc4024de7b043319a4e6da4165a7ed79d182ca" }
 rfd = "0.18"
-serde = {version="1", features=["derive"]}
-serde_json = "1"
 semver = "1"
+sha2 = "0.11"
+serde_json = { version="1",features=["float_roundtrip"] }
+tao = "0.38"
+tempfile = "3"
 winreg = "0.56"
-windows-numerics = "0.3"
-bytemuck = "1"
-half = {version="2",features=["bytemuck"]}
-image = {version="0.25",default-features=false,features=["png","jpeg","webp","bmp","tiff"]}
-windows = {version="0.62", features=[
-"Win32_Networking_WinHttp","Win32_Devices_Display","Win32_Foundation","Win32_Graphics_Direct2D","Win32_Graphics_Direct2D_Common","Win32_Graphics_DirectWrite",
-"Win32_Graphics_DirectComposition","Win32_Graphics_Direct3D11","Win32_Graphics_Direct3D","Win32_Graphics_Dxgi",
-"Win32_Graphics_Dxgi_Common","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_UI_Shell","Win32_UI_Shell_Common","Win32_UI_WindowsAndMessaging",
-"Win32_UI_Input_KeyboardAndMouse","Win32_System_DataExchange","Win32_System_Memory","Win32_System_Time","Win32_System_Com","Win32_System_LibraryLoader"]}
-
+wry = { version = "0.58", default-features = false }
+windows-sys = {version="0.61", features=["Win32_Security","Win32_System_Threading","Win32_UI_Shell","Win32_Graphics_Dwm","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging"]}
+windows={version="0.62",features=["Web_Http_Headers","Win32_UI_Shell","Win32_System_Com"]}
+webview2-com={version="0.39",optional=true}
 [build-dependencies]
 winresource = "0.1"
-
 [profile.release]
 strip = true
-
 [profile.dev]
 debug = 0
-[profile.dev.package.rav1d]
-debug-assertions=false
-opt-level=2
+
+
+[features]
+qa=["dep:webview2-com"]
+

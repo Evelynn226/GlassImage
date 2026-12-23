@@ -50,7 +50,20 @@ struct Drag {
     start: (i32, i32),
     initial: Crop,
 }
+pub const RATIOS: [(&str, u32, u32); 10] = [
+    ("自由", 0, 0),
+    ("1:1", 1, 1),
+    ("4:3", 4, 3),
+    ("3:4", 3, 4),
+    ("3:2", 3, 2),
+    ("2:3", 2, 3),
+    ("16:9", 16, 9),
+    ("9:16", 9, 16),
+    ("4:5", 4, 5),
+    ("5:4", 5, 4),
+];
 pub struct Editor {
+    pub ratio: usize,
     pub selection: Crop,
     pub original_turn: i32,
     pub width: u32,
@@ -63,6 +76,7 @@ impl Editor {
         Self {
             width: w,
             height: h,
+            ratio: 0,
             original_turn: turn,
             selection: Crop::whole(w, h),
             drag: None,
@@ -72,12 +86,83 @@ impl Editor {
         self.drag = None;
         for _ in 0..steps.rem_euclid(4) {
             self.selection = self.selection.clockwise(self.height);
+            let (_, a, b) = RATIOS[self.ratio];
+            self.ratio = RATIOS
+                .iter()
+                .position(|&(_, x, y)| (x, y) == (b, a))
+                .unwrap_or(0);
             std::mem::swap(&mut self.width, &mut self.height);
         }
     }
     pub fn reset(&mut self) {
         self.drag = None;
+        self.ratio = 0;
         self.selection = Crop::whole(self.width, self.height);
+    }
+    pub fn preset(&mut self, index: usize) {
+        self.drag = None;
+        let (_, a, b) = RATIOS[index];
+        if a > self.width || b > self.height {
+            return;
+        }
+        self.ratio = index;
+        if index == 0 {
+            return;
+        }
+        let k = (self.width / a).min(self.height / b);
+        let left = (self.width - k * a) / 2;
+        let top = (self.height - k * b) / 2;
+        self.selection = Crop {
+            left,
+            top,
+            right: left + k * a,
+            bottom: top + k * b,
+        };
+    }
+    // Corners anchor the opposite corner. A side handle grows about the
+    // perpendicular midpoint. Quantize to whole multiples of the preset.
+    fn constrained(&self, c: Crop, dx: i32, dy: i32, x: i32, y: i32) -> Option<Crop> {
+        let (_, a, b) = RATIOS[self.ratio];
+        let edge = |lo: u32, hi: u32, max: u32, d: i32, p: i32| {
+            if d < 0 {
+                (hi as i32 - p, hi)
+            } else if d > 0 {
+                (p - lo as i32, max - lo)
+            } else {
+                (0, max)
+            }
+        };
+        let (w, mw) = edge(c.left, c.right, self.width, dx, x);
+        let (h, mh) = edge(c.top, c.bottom, self.height, dy, y);
+        let max = (mw / a).min(mh / b);
+        if max == 0 {
+            return None;
+        }
+        let k = if dx == 0 {
+            h as f32 / b as f32
+        } else if dy == 0 {
+            w as f32 / a as f32
+        } else {
+            (w as f32 * a as f32 + h as f32 * b as f32) / (a * a + b * b) as f32
+        };
+        let n = (k.round() as u32).clamp(1, max);
+        let place = |lo: u32, hi: u32, max: u32, d: i32, span: u32| {
+            if d < 0 {
+                hi - span
+            } else if d > 0 {
+                lo
+            } else {
+                ((lo + hi).saturating_sub(span) / 2).min(max - span)
+            }
+        };
+        let left = place(c.left, c.right, self.width, dx, n * a);
+        let top = place(c.top, c.bottom, self.height, dy, n * b);
+        Some(Crop {
+            left,
+            top,
+            right: left + n * a,
+            bottom: top + n * b,
+        })
     }
     fn hit(&self, frame: Rect, z: f32, mouse: (f32, f32)) -> Gesture {
         let r = self.selection.rect(frame, z);
@@ -145,6 +230,31 @@ impl Editor {
             return;
         };
         let (x, y) = self.pixel(frame, z, mouse);
+        if self.ratio != 0 && !matches!(mode, Gesture::Move) {
+            let next = match mode {
+                Gesture::Resize(dx, dy) => self.constrained(c, dx, dy, x, y),
+                Gesture::New if (x, y) != (sx, sy) => {
+                    let point = Crop {
+                        left: sx as u32,
+                        top: sy as u32,
+                        right: sx as u32,
+                        bottom: sy as u32,
+                    };
+                    self.constrained(
+                        point,
+                        if x < sx { -1 } else { 1 },
+                        if y < sy { -1 } else { 1 },
+                        x,
+                        y,
+                    )
+                }
+                _ => None,
+            };
+            if let Some(v) = next {
+                self.selection = v;
+            }
+            return;
+        }
         let axis = |lo: u32, hi: u32, p: i32, start: i32, max: u32, idx: i32| -> (u32, u32) {
             let span = hi - lo;
             match mode {
@@ -217,4 +327,39 @@ fn drag_crop_rotate_and_clamp() {
     e.press(frame, 0.5, (120., 110.));
     e.update(frame, 0.5, (300., 300.));
     assert_eq!(e.selection.size(), (1, 1));
+}
+
+#[test]
+fn preset_bounds_and_rotation() {
+    for i in 1..RATIOS.len() {
+        let mut e = Editor::new(401, 301, 0);
+        e.preset(i);
+        let validate = |e: &Editor| {
+            let (_, a, b) = RATIOS[e.ratio];
+            let (w, h) = e.selection.size();
+            assert!(
+                w > 0
+                    && h > 0
+                    && w * b == h * a
+                    && e.selection.right <= e.width
+                    && e.selection.bottom <= e.height
+            );
+        };
+        validate(&e);
+        let f = Rect(0., 0., 401., 301.);
+        for p in [(0., 0.), (200., 150.), (400., 300.), (150., 52.)] {
+            e.press(f, 1., p);
+            for q in [(100., 265.), (560., 500.), (-28., 0.)] {
+                e.update(f, 1., q);
+                validate(&e);
+            }
+            e.release();
+        }
+        e.rotate(1);
+        validate(&e);
+        e.rotate(-1);
+        assert_eq!(e.ratio, i);
+        e.reset();
+        assert_eq!(e.selection, Crop::whole(401, 301));
+    }
 }

@@ -1,6 +1,6 @@
 [package]
 name="glass-codec"
-version="0.2.0"
+version="0.3.0"
 edition="2024"
 
 [dependencies]
@@ -17,3 +17,10 @@ heic-decoder="0.1.1"
 
 windows={version="0.62",features=["Win32_Graphics_Imaging","Win32_System_Com","Win32_Foundation"]}
 kamadak-exif="0.6.2"
+
+resvg = {version="0.49", default-features=false, features=["text","system-fonts","raster-images","svgz"]}
+nakkash-postscript = "1"
+kurbo = "0.13"
+mp4parse = "0.17"
+icns = {version="0.5",default-features=false,features=["pngio"]}
+hayro = {version="0.10", default-features=false}

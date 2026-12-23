@@ -1,12 +1,21 @@
-# GlassImage 0.2.0
+# GlassImage 0.3.0
 
 Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图片和界面绘制在独立的 FP16 合成层，玻璃背景使用 [RustyFiles rf-glass](https://github.com/gelenmedya/rustyfiles/tree/ee3d5d1fde5d259fd787820e1b62669b80d6f0e1/crates/rf-glass)。
 
 ## 本版更新
 
+- 默认展开左上角信息卡，移除重复的底部信息栏。按 I 隐藏或重新显示，右上角箭头收起详情。左右切换时保留原画面，首次打开才提示解码。
+- 从图片上按住鼠标左键，在窗口内拖动平移，拖到窗口外可将原文件交给聊天、邮件或文件管理器。也可按 Shift 拖动直接开始文件拖放。拖出的是磁盘上的原图，采用复制方式，取消拖放不会移动原文件。
+- 在「设置 → 图片浏览」启用「Ctrl + 滚轮缩放，滚轮上下移动」可对调滚轮功能。此选项默认为关闭，退出后保存。
+- 编辑工具支持自由比例和 1:1、4:3、3:4、3:2、2:3、16:9、9:16、4:5、5:4。选择比例会居中建立最大选框，调整边角保持比例，旋转时自动互换宽高。重置恢复整图与自由比例。
+- 新增动态 AVIF、动态 JXL 自动播放。支持常见 AV1 图像序列和 JPEG XL 动画关键帧，按文件记录的帧时长播放。缩略图和另存副本使用静态首图。
+- 新增 AI、EPS、SVG、SVGZ、ICON 和 ICNS 预览及缩略图。PSB 优先读取内嵌 JPEG 缩略图。修复缩略图缩小时颜色过亮的问题。
+
+## 0.2.0 的改进
+
 - 按 S 打开「关于」，查看版本、访问 [GitHub 主页](https://github.com/Evelynn226/GlassImage) 或点击「检查更新」。发现新版后点击「浏览器下载新版」，在发布页的 Assets 区域下载对应的安装包。手动检查只查询正式版本，不上传照片、不自动安装。同版本重新打包请从[发布页](https://github.com/Evelynn226/GlassImage/releases/latest)手动下载。
 - HEIF、HEIC、HIF 照片支持原生 PQ、HLG，以及 Apple 和兼容 ISO 21496-1 增益图。打开 Windows HDR 及「图片浏览 → 自动 HDR 输出」可查看高光。使用 SDR 输出时，带增益图的 SDR 主图按原亮度显示。
-- 在「关于」中可选装微软 [原始图像扩展](https://apps.microsoft.com/detail/9NCTDW2W1BH8)。打开 CR2、CR3、NEF、ARW、RAF、ORF、RW2、DNG、PEF、X3F 等相机文件时优先用 Windows 解码器。无法解码时尝试内嵌预览，状态栏标注来源。机型和压缩格式会影响可用性。RAW 不可直接替换，另存副本时使用实际解码或预览的尺寸。
+- 在「关于」中可选装微软 [原始图像扩展](https://apps.microsoft.com/detail/9NCTDW2W1BH8)。打开 CR2、CR3、NEF、ARW、RAF、ORF、RW2、DNG、PEF、X3F 等相机文件时优先用 Windows 解码器。无法解码时尝试内嵌预览，信息卡标注来源。机型和压缩格式会影响可用性。RAW 不可直接替换，另存副本时使用实际解码或预览的尺寸。
 
 - 移除窗口左下角的玻璃状态图标和文字。更新至 rf-glass 1.3.3，启动时先完成最大化和首帧绘制，再显示窗口。玻璃捕获超时或失败时先显示纯色背景。
 - GIF、动态 WebP 和 APNG 按帧间隔与循环次数自动播放，最短帧间隔 10 毫秒。缩放、平移和查看旋转时继续播放，最小化或进入编辑时暂停。编辑使用静态首图，动图只能另存为单张图片。
@@ -28,9 +37,9 @@ Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图
 
 ## 0.1.2 的改进
 
-- 左上角默认显示图片摘要，按 I、点击工具栏信息按钮或卡片关闭按钮可隐藏。切换图片、全屏或重启后仍记住显示开关。点卡片右上角箭头展开详情，窗口较小时用底部箭头翻页。
+- 左上角默认展开图片信息，按 I、点击工具栏信息按钮或卡片关闭按钮可隐藏。切换图片、全屏或重启后仍记住显示开关。点卡片右上角箭头收起或展开详情，窗口较小时用底部箭头翻页。
 - 在「设置 → 图片浏览」选择常规窗口（默认）、最大化或跟随图片。最大化在下次启动时生效。跟随图片在下一次打开或切换图片时调整窗口，按实际像素显示小图，大图按当前显示器工作区等比缩小。最小查看器尺寸为 640 × 490 逻辑像素。手动最大化和全屏优先。
-- 「锁定水平居中」默认关闭。开启后立即消除左右偏移，拖动及缩放时保持水平居中。按住 Ctrl 滚轮上下查看，向下滚动查看图像下方，按 0 恢复适应窗口。
+- 「锁定水平居中」默认关闭。开启后立即消除左右偏移，拖动及缩放时保持水平居中。默认按住 Ctrl 滚轮上下查看，向下滚动查看图像下方，按 0 恢复适应窗口。
 - 在「设置 → 外观与玻璃 → 界面字体」中选用系统已安装的字体，支持键入名称搜索、方向键选择、回车应用、Esc 返回。字体选择页可单独恢复默认字体。图标保持系统图标字体。
 - EXIF 支持 JPEG、HEIC、AVIF、PNG、WebP、TIFF 等格式，读取范围为文件前 32 MiB，缺失或不支持的元数据会略过。相机、镜头、曝光、方向、时间及 GPS 等均取自文件。GPS 只在展开时显示，分享截图前可按 I 隐藏。色彩信息中的 ICC 名称来自实际使用的配置文件。图片和拍摄信息仅在本机处理。
 
@@ -43,7 +52,7 @@ Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图
 
 ## 安装与系统集成
 
-1. 运行 `GlassImage-0.2.0-Setup-x64.exe` 并确认安装。首次安装默认目录为 `%LOCALAPPDATA%\GlassImage`，无需管理员权限。此安装程序没有数字签名。
+1. 运行 `GlassImage-0.3.0-Setup-x64.exe` 并确认安装。首次安装默认目录为 `%LOCALAPPDATA%\GlassImage`，无需管理员权限。此安装程序没有数字签名。
 2. 可从开始菜单打开，也可以右击图片选择“用GlassImage打开”。Windows 11 的经典菜单在“显示更多选项”内，也可按 Shift+F10。
 3. 点击右上角齿轮 → “一键关联全部格式”。程序向 Windows 注册所有支持的扩展名并打开默认应用设置。在系统页面确认希望设为默认的格式。不同 Windows 版本可能需要逐项确认，程序不写入受保护的 UserChoice。
 4. 缩略图使用 64 位 COM 扩展，在未配置其他处理器的扩展名上注册。资源管理器请使用中、大或超大图标，关闭“始终显示图标，从不显示缩略图”。系统可能会缓存此前的缩略图结果。仅支持调用 Windows Shell 缩略图接口的文件管理器。
@@ -54,8 +63,9 @@ Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图
 | 操作 | 快捷方式 |
 | --- | --- |
 | 打开图片 | Ctrl+O，拖放文件，或命令行传入图片路径 |
-| 以查看区中心缩放，每格 1.10 倍，带轻微回弹 | 鼠标滚轮 |
-| 平移 | 按住左键拖动，Ctrl + 滚轮垂直平移 |
+| 以查看区中心缩放，每格 1.10 倍，带轻微回弹 | 鼠标滚轮，可在设置中对调 |
+| 平移 | 按住左键拖动，默认 Ctrl + 滚轮垂直平移 |
+| 拖出原文件 | 拖出窗口或按 Shift 拖动 |
 | 在适应窗口和原始像素之间切换 | 双击 |
 | 上一张、下一张 | ←、→ 或 PageUp、PageDown |
 | 放大、缩小 | +、− |
@@ -72,7 +82,9 @@ Windows x64 图片查看器，建议使用 Windows 11。默认炭黑主题，图
 
 ## 格式和颜色
 
-- 支持 JPG、JPEG、JPE、JFIF、PNG、APNG、BMP、GIF、WebP、ICO、AVIF、HEIC、HEIF、HIF、JXL、PSD、PSB、TIF、TIFF、HDR、RGBE、EXR、TGA、QOI、DDS、PPM、PBM、PGM、PAM。GIF、动态 WebP、APNG 支持播放，其他动画或多页文件显示首帧或首页。DDS、TIFF 的编码以 image 解码器支持的子集为准。
+- 支持 JPG、JPEG、JPE、JFIF、PNG、APNG、BMP、GIF、WebP、ICO、AVIF、HEIC、HEIF、HIF、JXL、PSD、PSB、TIF、TIFF、HDR、RGBE、EXR、TGA、QOI、DDS、PPM、PBM、PGM、PAM。GIF、动态 WebP、APNG、动态 AVIF、动态 JXL 支持播放，其他动画或多页文件显示首帧或首页。DDS、TIFF 的编码以 image 解码器支持的子集为准。
+- AI 显示带兼容数据的第一个画板，建议在 Illustrator 中勾选「创建 PDF 兼容文件」。不关联或预览独立 PDF。旧式 AI 和 EPS 按 PostScript 图形读取，未转曲文字、专有特效可能不显示。SVG / SVGZ 静态渲染，外部链接不加载。矢量预览长边通常为 1600 至 4096 像素，导出使用预览像素。ICO / ICON 使用 Windows 图标数据，ICNS 选择可解码的最大图层。
+- PSB 缩略图优先使用文档自带的 JPEG 预览，缺失时尝试合成图。大型未压缩或 RLE 合成图按行采样，ZIP 合成图仍受缩略图读取和像素上限限制。
 - Photoshop 使用文档合成图，支持灰度、RGB、近似 CMYK，8/16/32 位，原始、PackBits RLE、ZIP 及 ZIP 预测。请保存时启用“最大兼容性”。不合成独立图层。通过随机访问跳过图层数据。
 - 主程序最多读取 1 GiB 有效数据、1 亿像素，缩略图最多 256 MiB、4000 万像素。PSD/PSB 跳过的图层数据不计入读取上限，图像资源区上限为 64 MiB。大图需要足够内存和显存。
 - 支持常见 RGB ICC、EXIF 方向、Display P3、BT.2020、PQ 和 HLG。通过 Direct2D 与 DirectComposition 输出线性 scRGB，Windows HDR 显示器按 DXGI 报告的峰值压缩高光，SDR 图片按 Windows 的 SDR 白电平显示。SDR 屏幕或关闭自动 HDR 时使用亮度压缩与色域映射。
@@ -96,4 +108,4 @@ python -X utf8 scripts/release.py
 
 `GlassImage.exe --diagnose "图片路径"` 可在末尾加 --maximized 测试最大化启动。命令会启动短暂的置顶诊断窗口，执行缩放，写入当前目录的 diagnostic.json 和 diagnostic.png。计时包含 150 个连续呈现间隔，画面为应用自己的绘图层，不包含实时桌面。数值表示渲染提交速度和浮点缓冲区读数，无法代替屏幕实测亮度或校色仪测量。
 
-`GlassImage.exe --snapshot preview.png --settings` 导出关闭玻璃的设置页，可附加图片路径、`--light`、`--info`（展开拍摄信息）、`--hide-info`、`--appearance` 或 `--fonts`。可用 `--edit --crop` 预览裁切工具、`--save-as` 预览另存面板，用 `--font=字体名称` 指定预览字体。诊断截图可能包含个人信息。
+`GlassImage.exe --snapshot preview.png --settings` 导出关闭玻璃的设置页，可附加图片路径、`--light`、`--collapsed`（收起详情）、`--hide-info`、`--appearance` 或 `--fonts`。可用 `--edit --crop` 预览裁切工具、`--save-as` 预览另存面板，用 `--font=字体名称` 指定预览字体。诊断截图可能包含个人信息。

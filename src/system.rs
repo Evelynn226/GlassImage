@@ -251,6 +251,11 @@ fn registration_roundtrip() {
         .unwrap()
         .values;
     assert_eq!(count as usize, EXT.len());
+    for ext in ["svg", "svgz", "ai", "eps", "ico", "icon", "icns", "psb"] {
+        let key = cls.open_subkey(format!(r".{ext}\ShellEx\{THUMB}")).unwrap();
+        assert_eq!(key.get_value::<String, _>("").unwrap(), CLSID);
+    }
+    assert!(cls.open_subkey(".pdf").is_err());
     let psb = format!(r".psb\ShellEx\{THUMB}");
     assert_eq!(
         cls.open_subkey(&psb)
@@ -271,4 +276,29 @@ fn registration_roundtrip() {
     user.delete_subkey_all(name).unwrap();
     fs::remove_file(dir.join("glass_thumb.dll")).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+pub fn shift_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 }
+}
+fn file_object(path: &Path) -> Result<IDataObject> {
+    ensure!(path.is_file(), "原文件已移动");
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
+        Ok(item.BindToHandler(None, &BHID_DataObject)?)
+    }
+}
+// tao initializes OLE on the UI thread. Let Shell supply CF_HDROP and the
+// standard drag cursor. Only offer copy, never remove the original.
+pub fn drag_file(hwnd: isize, path: &Path) -> Result<()> {
+    use windows::Win32::{
+        Foundation::HWND, System::Ole::DROPEFFECT_COPY, UI::Input::KeyboardAndMouse::ReleaseCapture,
+    };
+    let data = file_object(path)?;
+    unsafe {
+        let _ = ReleaseCapture();
+        SHDoDragDrop(Some(HWND(hwnd as _)), &data, None, DROPEFFECT_COPY)?;
+    }
+    Ok(())
 }

@@ -3,10 +3,11 @@ mod camera;
 mod heif;
 mod input;
 mod psd;
+mod vector;
 use anyhow::{Context, Result, ensure};
 use half::f16;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
-pub use input::read_input;
+pub use input::{read_input, thumbnail_input};
 use rayon::prelude::*;
 use std::io::Cursor;
 
@@ -16,7 +17,7 @@ macro_rules! formats {
         pub const EXT: &[&str] = &[
             "jpg", "jpeg", "jpe", "jfif", "png", "apng", "bmp", "gif", "webp", "ico", "avif", "heic",
             "heif", "hif", "jxl", "psd", "psb", "tif", "tiff", "hdr", "rgbe", "exr", "tga", "qoi", "dds", "ppm",
-            "pbm", "pgm", "pam", $($raw),+
+            "pbm", "pgm", "pam","svg","svgz","eps","ai","icon","icns", $($raw),+
         ];
     };
 }
@@ -75,11 +76,14 @@ fn check(w: u32, h: u32, limit: usize) -> Result<()> {
     Ok(())
 }
 fn avif(data: &[u8], limit: usize) -> Result<Raw> {
-    use avif_decode::{Decoder, Image::*};
+    use avif_decode::Decoder;
     let dec = Decoder::from_avif(data)?;
     let (w, h) = dec.dimensions()?;
     check(w, h, limit)?;
-    let (im, pri, trc) = dec.to_image()?;
+    Ok(avif_pixels(data, dec.to_image()?))
+}
+fn avif_pixels(data: &[u8], (im, pri, trc): (avif_decode::Image, u16, u16)) -> Raw {
+    use avif_decode::Image::*;
     macro_rules! convert {
         ($im:expr,$max:expr,$n:expr,$ty:ty) => {{
             let (buf, w, h) = $im.into_contiguous_buf();
@@ -138,7 +142,7 @@ fn avif(data: &[u8], limit: usize) -> Result<Raw> {
         }
     }
     boxes(data, &mut r, 0);
-    Ok(r)
+    r
 }
 fn jxl(data: &[u8], limit: usize) -> Result<Raw> {
     use jxl_oxide::*;
@@ -147,6 +151,10 @@ fn jxl(data: &[u8], limit: usize) -> Result<Raw> {
         .read(data)
         .map_err(anyhow::Error::from_boxed)?;
     check(im.width(), im.height(), limit)?;
+    jxl_frame(&mut im, 0, limit)
+}
+fn jxl_frame(im: &mut jxl_oxide::JxlImage, index: usize, limit: usize) -> Result<Raw> {
+    use jxl_oxide::*;
     let hdr = im.hdr_type();
     let mut code = im.rendered_cicp();
     if code.is_none() || im.pixel_format().has_black() {
@@ -154,7 +162,7 @@ fn jxl(data: &[u8], limit: usize) -> Result<Raw> {
         code = Some([1, 8, 0, 1]);
     }
     let [pri, trc, ..] = code.unwrap();
-    let frame = im.render_frame(0).map_err(anyhow::Error::from_boxed)?;
+    let frame = im.render_frame(index).map_err(anyhow::Error::from_boxed)?;
     let mut s = frame.stream();
     let (w, h, n) = (s.width(), s.height(), s.channels() as usize);
     check(w, h, limit)?;
@@ -175,6 +183,10 @@ fn jxl(data: &[u8], limit: usize) -> Result<Raw> {
     Ok(raw)
 }
 fn decode(data: &[u8], ext: &str, limit: usize, with_gain: bool) -> Result<Raw> {
+    ensure!(!ext.eq_ignore_ascii_case("pdf"), "不支持 PDF 文件");
+    if let Some(v) = vector::read(data, ext, None) {
+        return v;
+    }
     if is_camera_raw(ext) {
         return camera::read(data, limit);
     }
@@ -185,7 +197,13 @@ fn decode(data: &[u8], ext: &str, limit: usize, with_gain: bool) -> Result<Raw> 
         return jxl(data, limit);
     }
     if data.get(4..8) == Some(b"ftyp") {
-        return heif::decode(data, limit, with_gain);
+        return heif::decode(data, limit, with_gain).or_else(|err| {
+            if animation::avis(data) {
+                animation::poster(data, limit)
+            } else {
+                Err(err)
+            }
+        });
     }
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     if reader.format().is_none() {
@@ -492,6 +510,10 @@ pub fn load_with_white(data: &[u8], ext: &str, peak: f32, white: f32) -> Result<
     Ok(convert(decode(data, ext, 100_000_000, true)?, peak, white))
 }
 pub fn thumbnail(data: &[u8], edge: u32) -> Result<(u32, u32, Vec<u8>)> {
+    thumbnail_named(data, edge, "")
+}
+pub fn thumbnail_named(data: &[u8], edge: u32, ext: &str) -> Result<(u32, u32, Vec<u8>)> {
+    ensure!(!ext.eq_ignore_ascii_case("pdf"), "不支持 PDF 文件");
     ensure!((1..=4096).contains(&edge), "无效尺寸");
     let hint = if data.len() >= 18
         && matches!(data[2], 1 | 2 | 3 | 9 | 10 | 11)
@@ -501,7 +523,9 @@ pub fn thumbnail(data: &[u8], edge: u32) -> Result<(u32, u32, Vec<u8>)> {
     } else {
         ""
     };
-    let mut raw = if camera::signature(data) {
+    let mut raw = if let Some(v) = vector::read(data, ext, Some(edge)) {
+        v?
+    } else if camera::signature(data) {
         camera::preview(data, 40_000_000).or_else(|_| camera::read(data, 40_000_000))?
     } else {
         decode(data, hint, 40_000_000, false).or_else(|e| {
@@ -519,8 +543,9 @@ pub fn thumbnail(data: &[u8], edge: u32) -> Result<(u32, u32, Vec<u8>)> {
         let buf =
             image::Rgba32FImage::from_raw(raw.w, raw.h, bytemuck::allocation::cast_vec(raw.rgba))
                 .unwrap();
-        raw.rgba =
-            bytemuck::allocation::cast_vec(image::imageops::thumbnail(&buf, w, h).into_raw());
+        raw.rgba = bytemuck::allocation::cast_vec(
+            image::imageops::resize(&buf, w, h, image::imageops::FilterType::Triangle).into_raw(),
+        );
         raw.w = w;
         raw.h = h;
     }

@@ -46,3 +46,28 @@ fn static_and_cancel() {
     .unwrap();
     assert_eq!(n, 1);
 }
+
+#[test]
+fn avif_and_jxl_sequences() {
+    for ext in ["avif", "jxl"] {
+        let data = std::fs::read(format!("tests/animation/cycle.{ext}")).unwrap();
+        assert!(candidate(&data), "{ext}");
+        let still = glass_codec::load(&data, ext, 80.).unwrap();
+        assert_eq!((still.w, still.h), (64, 32));
+        let mut n = 0;
+        play(&data, 80., 1., |p, delay| {
+            let pixel = p.pixels[0].map(|v| v.to_f32());
+            println!("{ext} {n} {delay:?} {pixel:?}");
+            assert!(pixel[n % 3] > 0.9 && pixel[(n + 1) % 3] < 0.02);
+            if ext == "avif" {
+                assert_eq!(delay.as_millis(), [70, 120, 110][n % 3]);
+            } else {
+                assert_eq!(delay.as_millis(), 100);
+            }
+            n += 1;
+            n < 6
+        })
+        .unwrap();
+        assert_eq!(n, 6);
+    }
+}

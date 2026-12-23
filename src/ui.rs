@@ -26,6 +26,8 @@ pub enum Act {
     Edit,
     TurnLeft,
     ResetCrop,
+    Ratio(usize),
+    WheelMode,
     CancelEdit,
     SaveAs,
     ChooseFormat(usize),
@@ -232,6 +234,9 @@ impl Ui<'_> {
         let a = self.a;
         let c = self.c;
         if a.loading {
+            if a.loaded_once {
+                return;
+            }
             c.text(
                 R(x - 180., y - 24., 360., 48.),
                 "正在解码图片…",
@@ -324,8 +329,8 @@ impl Ui<'_> {
         }
         let (cw, ch) = editor.selection.size();
         let bx = (w - 574.) / 2.;
-        let by = h - 98.;
-        let dock = R(bx, by, 574., 58.);
+        let by = h - 74.;
+        let dock = R(bx, by - 42., 574., 100.);
         c.fill(dock, 14., self.t.panel, 0.99);
         c.border(dock, 14., self.t.edge, 1.);
         self.hit(dock, Act::Panel, "");
@@ -333,6 +338,14 @@ impl Ui<'_> {
             c.text(dock, "正在保存全尺寸图片…", 15, 3, self.t.accent);
             return;
         }
+        let ratios = std::array::from_fn::<_, { edit::RATIOS.len() }, _>(|i| {
+            (Act::Ratio(i), edit::RATIOS[i].0)
+        });
+        self.segment(
+            R(bx + 10., by - 33., 554., 34.),
+            &ratios,
+            Act::Ratio(editor.ratio),
+        );
         c.text(
             R(bx + 12., by + 5., 126., 24.),
             "裁切尺寸",
@@ -491,7 +504,7 @@ impl Ui<'_> {
         let a = self.a;
         let c = self.c;
         let x = (w - 550.) / 2.;
-        let y = h - 94.;
+        let y = h - 64.;
         let dock = R(x, y, 550., 50.);
         c.fill(R(x, y + 4., 550., 50.), 15., 0x000000, 0.12);
         c.fill(dock, 14., self.t.panel, 0.97);
@@ -539,50 +552,6 @@ impl Ui<'_> {
             3,
             self.t.txt,
         );
-    }
-    fn status(&mut self, w: f32, h: f32) {
-        let c = self.c;
-        let a = self.a;
-        let t = &self.t;
-        c.fill(R(0., h - 31., w, 1.), 0., t.edge, 0.8);
-        c.fill(R(0., h - 30., w, 30.), 0., t.bg, 0.72);
-        if a.editor.is_some() {
-            let note = if a.hdr_image {
-                "导出为 SDR 单张图片，不保留 EXIF"
-            } else {
-                "保存单张图像，不保留 EXIF  ·  Enter 另存为  ·  Esc 取消"
-            };
-            c.text(R(165., h - 30., w - 183., 30.), note, 12, 8, t.dim);
-        } else if let Some(b) = &a.pic {
-            c.text(
-                R(180., h - 30., w - 360., 30.),
-                &format!(
-                    "{} × {}    ·    {}    ·    {}",
-                    b.w as u32,
-                    b.h as u32,
-                    a.ext(),
-                    a.space
-                ),
-                12,
-                2,
-                t.dim,
-            );
-            c.text(
-                R(w - 173., h - 30., 156., 30.),
-                &format!("{}      {} / {}", a.size(), a.idx + 1, a.files.len().max(1)),
-                12,
-                8,
-                t.dim,
-            );
-        } else {
-            c.text(
-                R(w - 430., h - 30., 412., 30.),
-                "滚轮居中缩放     ·     拖动平移     ·     ←  → 切换图片",
-                12,
-                8,
-                t.dim,
-            )
-        }
     }
     fn toggle(&mut self, r: R, act: Act, label: &str, on: bool) {
         self.hit(r, act, "");
@@ -832,14 +801,12 @@ impl Ui<'_> {
                 "锁定水平居中",
                 a.opt.centered,
             );
-            c.text(
-                R(x, base + gap * 5.18, iw, 22.),
-                "Ctrl + 滚轮上下移动，普通滚轮居中缩放",
-                12,
-                0,
-                self.t.dim,
+            self.toggle(
+                R(x, base + gap * 5.15, iw, gap),
+                Act::WheelMode,
+                "Ctrl + 滚轮缩放，滚轮上下移动",
+                a.opt.ctrl_zoom,
             );
-            c.fill(R(x, base + gap * 5.96, iw, 1.), 0., self.t.edge, 1.);
             self.toggle(
                 R(x, base + gap * 6., iw, gap),
                 Act::Hdr,
@@ -1077,8 +1044,8 @@ pub fn paint(a: &App) -> Vec<Hit> {
         if a.full { 0 } else { ui.t.bg },
         opacity,
     );
-    if let Some(b) = &a.pic {
-        c.clip(if a.full { area } else { R(0., 54., w, h - 85.) });
+    if let Some(b) = a.pic.as_ref().or(a.previous.as_ref()) {
+        c.clip(if a.full { area } else { R(0., 54., w, h - 54.) });
         let b = if a.editor.is_some() {
             b
         } else {
@@ -1096,10 +1063,10 @@ pub fn paint(a: &App) -> Vec<Hit> {
         ui.bar(w);
         if let Some(editor) = &a.editor {
             ui.edit_controls(w, h, editor)
-        } else if a.pic.is_some() {
+        } else if a.pic.is_some() || a.previous.is_some() {
             ui.controls(w, h)
         }
-        ui.status(w, h);
+
         c.border(R(0.5, 0.5, w - 1., h - 1.), 8., ui.t.edge, 0.9);
     } else if a.mouse.1 < 65. {
         ui.icon(

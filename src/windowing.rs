@@ -198,7 +198,7 @@ pub fn cloak(hwnd: isize, on: bool) -> bool {
 fn image_size((w, h): (f32, f32), dpi: f32, work: (f32, f32)) -> (i32, i32) {
     let max_w = (work.0 - 32. * dpi).max(640. * dpi);
     let max_h = (work.1 - 32. * dpi).max(490. * dpi);
-    let margin = (28. * dpi, 194. * dpi);
+    let margin = (28. * dpi, 160. * dpi);
     let scale = ((max_w - margin.0) / w).min((max_h - margin.1) / h).min(1.);
     (
         (w * scale + margin.0).max(640. * dpi).ceil() as i32,
@@ -296,10 +296,10 @@ mod tests {
     #[test]
     fn follows_pixels_and_work_area() {
         let work = (1920., 1040.);
-        assert_eq!(image_size((800., 600.), 1., work), (828, 794));
-        assert_eq!(image_size((800., 600.), 1.25, work), (835, 843));
+        assert_eq!(image_size((800., 600.), 1., work), (828, 760));
+        assert_eq!(image_size((800., 600.), 1.25, work), (835, 800));
         assert_eq!(image_size((150., 100.), 1., work), (640, 490));
-        assert_eq!(image_size((4000., 3000.), 1., work), (1114, 1008));
+        assert_eq!(image_size((4000., 3000.), 1., work), (1159, 1008));
         assert_eq!(image_size((8000., 1000.), 1., work), (1888, 490));
     }
 }

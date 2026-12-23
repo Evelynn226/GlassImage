@@ -13,7 +13,7 @@ fn take<'a>(s: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
 fn num(s: &mut &[u8], n: usize) -> Result<usize> {
     Ok(take(s, n)?.iter().fold(0, |v, &b| v << 8 | b as usize))
 }
-fn unpack(mut r: &[u8], mut out: &mut [u8]) -> Result<()> {
+pub(super) fn unpack(mut r: &[u8], mut out: &mut [u8]) -> Result<()> {
     while !out.is_empty() {
         let k = num(&mut r, 1)?;
         if k == 128 {

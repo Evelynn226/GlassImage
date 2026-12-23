@@ -170,10 +170,10 @@ mod tests {
     #[test]
     fn stable_tags() {
         let check = |tag: &str| parse(&format!("{HOME}/releases/tag/{tag}"));
-        for tag in ["0.1.3", "v0.2.0", "0.2.0+build.3"] {
+        for tag in ["0.1.3", "v0.3.0", "0.3.0+build.3"] {
             assert!(!newer(&check(tag).unwrap()));
         }
-        for tag in ["0.2.1", "v0.10.0", "V1.0.0"] {
+        for tag in ["0.3.1", "v0.10.0", "V1.0.0"] {
             assert!(newer(&check(tag).unwrap()));
         }
         for tag in ["0.3.0-beta", "latest", "https://example.com"] {

@@ -50,6 +50,7 @@ struct Options {
     info: bool,
     info_opacity: f32,
     centered: bool,
+    ctrl_zoom: bool,
     startup: Startup,
     remember: bool,
     font: String,
@@ -64,6 +65,7 @@ impl Default for Options {
             info: true,
             info_opacity: 74.,
             centered: false,
+            ctrl_zoom: false,
             startup: Startup::Normal,
             remember: true,
             font: DEFAULT_FONT.into(),
@@ -194,6 +196,9 @@ struct App {
     running: bool,
     glass_check: Instant,
     loading: bool,
+    previous: Option<Bitmap>,
+    loaded_once: bool,
+    file_drag: Option<(View, bool)>,
     err: Option<String>,
     exit: bool,
     mouse: (f32, f32),
@@ -209,7 +214,18 @@ impl App {
         if self.full {
             Rect(0., 0., w, h)
         } else {
-            Rect(0., 54., w, h - if self.pic.is_some() { 166. } else { 85. })
+            Rect(
+                0.,
+                54.,
+                w,
+                h - if self.editor.is_some() {
+                    184.
+                } else if self.pic.is_some() || self.previous.is_some() {
+                    132.
+                } else {
+                    54.
+                },
+            )
         }
     }
     fn ext(&self) -> String {
@@ -246,7 +262,14 @@ impl App {
         let path = std::path::absolute(&path).unwrap_or(path);
         self.path = Some(path.clone());
         self.loading = true;
-        self.pic = None;
+        if let Some(b) = self.pic.take() {
+            self.previous = self
+                .playback
+                .as_mut()
+                .and_then(|p| p.current.take())
+                .or(Some(b));
+        }
+        self.file_drag = None;
         self.playback = None;
         self.editor = None;
         self.err = None;
@@ -271,6 +294,8 @@ impl App {
         }
         self.files = l.files;
         self.loading = false;
+        self.previous = None;
+        self.loaded_once = true;
         self.idx = self
             .files
             .iter()
@@ -434,7 +459,7 @@ impl App {
         if self.hit().is_some() {
             return;
         }
-        if !self.ctrl {
+        if self.ctrl == self.opt.ctrl_zoom {
             self.zoom(steps);
             return;
         }
@@ -480,6 +505,7 @@ impl App {
             && !matches!(
                 action,
                 CancelEdit
+                    | Ratio(_)
                     | ResetCrop
                     | Rotate
                     | TurnLeft
@@ -515,7 +541,8 @@ impl App {
                     _ => {
                         self.opt = Options::default();
                         self.canvas.set_font(&self.opt.font);
-                        self.expanded = false;
+                        self.expanded = true;
+                        self.page = 0;
                     }
                 }
                 self.look();
@@ -532,7 +559,8 @@ impl App {
             }
             Info => {
                 self.opt.info = !self.opt.info;
-                self.expanded = false;
+                self.expanded = true;
+                self.page = 0;
                 self.save();
             }
             Expand => {
@@ -559,6 +587,10 @@ impl App {
                 if self.opt.remember {
                     windowing::save(&self.win);
                 }
+            }
+            WheelMode => {
+                self.opt.ctrl_zoom = !self.opt.ctrl_zoom;
+                self.save();
             }
             CenterLock => {
                 self.opt.centered = !self.opt.centered;
@@ -612,6 +644,11 @@ impl App {
                 if let Some(e) = self.editor.take() {
                     self.turn = e.original_turn;
                     self.center(true, false);
+                }
+            }
+            Ratio(i) => {
+                if let Some(e) = &mut self.editor {
+                    e.preset(i);
                 }
             }
             ResetCrop => {
@@ -729,6 +766,10 @@ impl App {
             self.auto_size = false;
             self.center(!self.fit, true)
         } else if self.pic.is_some() {
+            self.file_drag = self
+                .frame()
+                .contains(self.mouse)
+                .then_some((self.view, self.fit));
             self.drag = true;
             self.moving = false;
             self.spring.reset();
@@ -740,6 +781,27 @@ impl App {
         self.mouse = (x, y);
         self.hovered = Instant::now();
         if self.drag {
+            if let Some((view, fit)) = self.file_drag
+                && let Some(path) = &self.path
+                && (!Rect(0., 0., self.dims.0, self.dims.1).contains((x, y))
+                    || (system::shift_down()
+                        && self
+                            .click
+                            .is_some_and(|(_, p)| (x - p.0).hypot(y - p.1) > 5.)))
+            {
+                self.view = view;
+                self.fit = fit;
+                self.target = view;
+                self.drag = false;
+                self.click = None;
+                self.file_drag = None;
+                self.win.set_cursor_icon(CursorIcon::Default);
+                if let Err(e) = system::drag_file(self.win.hwnd(), path) {
+                    error(&format!("无法拖出图片 {e}"));
+                }
+                self.ctrl = false;
+                return;
+            }
             self.fit = false;
             self.view.drag(x - old.0, y - old.1, self.opt.centered);
             self.target = self.view;
@@ -826,8 +888,8 @@ impl App {
             ArrowRight | PageDown => Next,
             F11 => Full,
             Escape if self.settings => Settings,
-            Escape if self.expanded => Expand,
             Escape if self.full => Full,
+            Escape if self.expanded && self.opt.info && self.pic.is_some() => Expand,
             Escape => Act::Close,
             _ => return,
         };
@@ -1029,6 +1091,9 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
         pic: None,
         playback: None,
         loading: false,
+        previous: None,
+        loaded_once: false,
+        file_drag: None,
         path: None,
         files: vec![],
         idx: 0,
@@ -1049,7 +1114,7 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
         moving: false,
         last: Instant::now(),
         settings: false,
-        expanded: false,
+        expanded: true,
         page: 0,
         tab: ui::PageTab::View,
         update: Default::default(),
@@ -1096,7 +1161,7 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                 files: vec![path.clone()],
                 result: read_photo(&path, app.output(), white),
             });
-            app.expanded = flags.iter().any(|f| f == "--info");
+            app.expanded = !flags.iter().any(|f| f == "--collapsed");
             app.draw(None)?;
             app.center(true, false);
         }
@@ -1145,7 +1210,12 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
             Event::WindowEvent { event, .. } => {
                 match event {
                     WindowEvent::CloseRequested => app.exit = app.saving.is_none(),
-                    WindowEvent::DroppedFile(_) if app.editor.is_some() => return,
+                    WindowEvent::DroppedFile(ref p)
+                        if app.editor.is_some()
+                            || app.path.as_ref() == Some(p) && app.pic.is_some() =>
+                    {
+                        return;
+                    }
                     WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. }
                         if app.saving.is_some() =>
                     {
@@ -1179,6 +1249,7 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                             app.ctrl = false;
                         }
                         app.drag = false;
+                        app.file_drag = None;
                         if let Some(e) = &mut app.editor {
                             e.release();
                         }
@@ -1261,6 +1332,20 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                             app.center(true, false);
                             moved
                         });
+                        let alternate = app.pic.is_some().then(|| {
+                            app.opt.ctrl_zoom = true;
+                            let z = app.view.z;
+                            app.wheel(-1.);
+                            let pan = app.target.y < 0. && app.target.z == z;
+                            app.center(true, false);
+                            app.ctrl = true;
+                            app.wheel(1.);
+                            let zoom = app.target.z > z && app.target.y == 0.;
+                            app.ctrl = false;
+                            app.opt.ctrl_zoom = false;
+                            app.center(true, false);
+                            pan && zoom
+                        });
                         let _ = app.draw(Some(Path::new("diagnostic.png")));
                         let mut cloaked = 0u32;
                         unsafe {
@@ -1275,7 +1360,7 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                             "visible":app.win.is_visible(),"minimized":app.win.is_minimized(),"glass_presents":rf_glass::present_seq(hwnd),
                             "cloaked":cloaked, "prepared_ms":prepared_ms,"reveal_ms":reveal_ms, "glass_ms":first_glass_ms,
                             "reveal_size":reveal_size,"maximized":app.win.is_maximized(), "animation_frames":app.playback.as_ref().map_or(0,|p|p.frames),
-                            "ctrl_wheel_vertical":vertical_pan,"initial_scale":app.view.z*app.canvas.dpi,
+                            "alternate_wheel":alternate,"ctrl_wheel_vertical":vertical_pan,"initial_scale":app.view.z*app.canvas.dpi,
                             "rf_glass":format!("{:?}",rf_glass::state(hwnd)),"mode":format!("{:?}",rf_glass::capture_mode()),
                             "peak_nits":app.peak,"sdr_white_nits":app.canvas.white*80.,
                             "red_max_scrgb":app.canvas.max_readback.get(),"image":app.pic.as_ref().map(|b|(b.w,b.h)),
@@ -1395,12 +1480,14 @@ fn preferences_upgrade_and_roundtrip() {
     assert!(!opt.dark && opt.glass && !opt.hdr && opt.info && !opt.centered && opt.remember);
     assert_eq!(opt.params[1], 61.);
     assert_eq!(opt.font, DEFAULT_FONT);
+    assert!(!opt.ctrl_zoom);
+    opt.ctrl_zoom = true;
     opt.info = false;
     opt.centered = true;
     opt.startup = Startup::Maximized;
     opt.font = "宋体".into();
     let saved: Options = serde_json::from_slice(&serde_json::to_vec(&opt).unwrap()).unwrap();
-    assert!(saved.centered && !saved.info);
+    assert!(saved.centered && !saved.info && saved.ctrl_zoom);
     assert_eq!(saved.font, "宋体");
     assert_eq!(saved.startup, Startup::Maximized);
 }

@@ -10,17 +10,30 @@ use windows_core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, implem
 const ID: GUID = GUID::from_u128(0x5139c2bf_5b36_461c_a4c8_108667df543d);
 
 #[implement(IInitializeWithStream, IThumbnailProvider)]
-struct Provider(OnceCell<Vec<u8>>);
+struct Provider(OnceCell<(Vec<u8>, String)>);
 impl IInitializeWithStream_Impl for Provider_Impl {
     fn Initialize(&self, stream: Ref<IStream>, _: u32) -> Result<()> {
         let st = stream.ok()?;
         let mut stat = STATSTG::default();
         unsafe {
-            st.Stat(&mut stat, STATFLAG_NONAME)?;
+            if st.Stat(&mut stat, STATFLAG_DEFAULT).is_err() {
+                st.Stat(&mut stat, STATFLAG_NONAME)?;
+            }
+            let ext = if !stat.pwcsName.is_null() {
+                let name = stat.pwcsName.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(stat.pwcsName.0.cast()));
+                std::path::Path::new(&name)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+            } else {
+                String::new()
+            };
             if stat.cbSize == 0 || self.0.get().is_some() {
                 return Err(E_INVALIDARG.into());
             }
-            let bytes = glass_codec::read_input(stat.cbSize, 256 << 20, |pos, bytes| {
+            let bytes = glass_codec::thumbnail_input(stat.cbSize, 256 << 20, |pos, bytes| {
                 st.Seek(pos as i64, STREAM_SEEK_SET, None)
                     .map_err(std::io::Error::other)?;
                 let mut offset = 0;
@@ -41,7 +54,7 @@ impl IInitializeWithStream_Impl for Provider_Impl {
                 Ok(())
             })
             .map_err(|_| E_FAIL)?;
-            self.0.set(bytes).map_err(|_| E_FAIL)?;
+            self.0.set((bytes, ext)).map_err(|_| E_FAIL)?;
         }
         Ok(())
     }
@@ -55,11 +68,12 @@ impl IThumbnailProvider_Impl for Provider_Impl {
             out.write(HBITMAP::default());
             alpha.write(WTSAT_UNKNOWN)
         }
-        let bytes = self.0.get().ok_or(E_FAIL)?;
-        let (w, h, pixels) = std::panic::catch_unwind(|| glass_codec::thumbnail(bytes, cx))
-            .ok()
-            .and_then(|r| r.ok())
-            .ok_or(E_FAIL)?;
+        let (bytes, ext) = self.0.get().ok_or(E_FAIL)?;
+        let (w, h, pixels) =
+            std::panic::catch_unwind(|| glass_codec::thumbnail_named(bytes, cx, ext))
+                .ok()
+                .and_then(|r| r.ok())
+                .ok_or(E_FAIL)?;
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as _,

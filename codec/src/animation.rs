@@ -8,6 +8,19 @@ use image::{
 use std::time::Duration;
 
 pub fn candidate(data: &[u8]) -> bool {
+    if avis(data) {
+        return true;
+    }
+    if is_jxl(data) {
+        use jxl_oxide::*;
+        let mut reader = JxlImage::builder()
+            .alloc_tracker(AllocTracker::with_limit(64 << 20))
+            .build_uninit();
+        return reader
+            .feed_bytes(&data[..data.len().min(256 << 10)])
+            .is_ok()
+            && matches!(reader.try_init(), Ok(InitializeResult::Initialized(im)) if im.image_header().metadata.animation.is_some());
+    }
     match image::guess_format(data) {
         Ok(ImageFormat::Gif) => true,
         Ok(ImageFormat::WebP) => {
@@ -102,6 +115,12 @@ pub fn play(
     white: f32,
     mut send: impl FnMut(Photo, Duration) -> bool,
 ) -> Result<()> {
+    if avis(data) {
+        return sequence::play(data, peak, white, send);
+    }
+    if is_jxl(data) {
+        return play_jxl(data, peak, white, send);
+    }
     let mut pass = 0u64;
     let linear = std::array::from_fn::<_, 256, _>(|i| super::linear(i as f32 / 255.) * white);
     loop {
@@ -154,4 +173,50 @@ pub fn play(
             return Ok(());
         }
     }
+}
+
+mod sequence;
+pub(super) use sequence::{avis, poster};
+fn is_jxl(data: &[u8]) -> bool {
+    data.starts_with(&[0xff, 0x0a]) || data.get(4..8) == Some(b"JXL ")
+}
+fn play_jxl(
+    data: &[u8],
+    peak: f32,
+    white: f32,
+    mut send: impl FnMut(Photo, Duration) -> bool,
+) -> Result<()> {
+    use jxl_oxide::*;
+    let mut im = JxlImage::builder()
+        .alloc_tracker(AllocTracker::with_limit(2_000_000_000))
+        .read(data)
+        .map_err(anyhow::Error::from_boxed)?;
+    check(im.width(), im.height(), 100_000_000)?;
+    let header = im
+        .image_header()
+        .metadata
+        .animation
+        .as_ref()
+        .context("静态 JXL")?;
+    let loops = header.num_loops;
+    let tick = header.tps_denominator as f64 / header.tps_numerator as f64;
+    ensure!(tick.is_finite() && tick > 0., "无效的 JXL 时间基准");
+    let count = im.num_loaded_keyframes();
+    // jxl-oxide has already composed the invisible reference and patch frames.
+    for pass in 1u64.. {
+        for i in 0..count {
+            let ticks = im.frame_header(i).context("缺少 JXL 帧")?.duration;
+            let delay = Duration::from_secs_f64((tick * ticks as f64).clamp(0.001, 86400.));
+            if !send(
+                convert(jxl_frame(&mut im, i, 100_000_000)?, peak, white),
+                delay,
+            ) {
+                return Ok(());
+            }
+        }
+        if count < 2 || (loops != 0 && pass >= loops as u64) {
+            break;
+        }
+    }
+    Ok(())
 }

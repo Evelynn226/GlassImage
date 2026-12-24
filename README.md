@@ -113,11 +113,11 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 | 另存为 / 返回 | Ctrl + S / Esc |
 
 ## 🎉同类轻量级Rust重写软件（完善中）
-- 剪贴板 https://github.com/Evelynn226/GlassClip
-- 解压缩软件 https://github.com/Evelynn226/GlassZip
-- 性能监控浮窗 https://github.com/Evelynn226/GlassPulse
-- 文本代码编辑器 https://github.com/Evelynn226/GlassNote
-- 🌟PDF、MD、EPUB三合一阅读器 https://github.com/Evelynn226/GlassReader
+- [GlassClip](https://github.com/Evelynn226/GlassClip) 剪贴板 
+- [GlassZip](https://github.com/Evelynn226/GlassZip) 解压缩软件 
+- [GlassPulse](https://github.com/Evelynn226/GlassPulse) 性能监控浮窗
+- [GlassNote](https://github.com/Evelynn226/GlassNote) 文本代码编辑器
+- 🌟 [GlassReader](https://github.com/Evelynn226/GlassReader) PDF、MD、EPUB三合一阅读器
 
 ## 从源码构建
 

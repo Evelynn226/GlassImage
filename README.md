@@ -6,6 +6,7 @@
   用 Rust 编写的 Windows 图片查看器，支持实时玻璃背景、HDR 照片、相机 RAW 和轻量编辑。
 </p>
 <p align="center">
+  <a href="./README.en.md">English</a> ·
   <a href="#玻璃效果">玻璃效果</a> ·
   <a href="#支持格式">支持格式</a> ·
   <a href="#快捷键">快捷键</a> ·

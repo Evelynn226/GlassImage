@@ -30,7 +30,7 @@ GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜
 我希望做出来的软件足够简洁、足够流畅、足够美观。
 少一些不必要的功能，多一些恰到好处的体验。
 
-🎉新项目已完成，欢迎体验 PDF、MD、EPUB三合一阅读器 https://github.com/Evelynn226/GlassReader
+🎉新项目已完成，欢迎使用Windows现代视频播放器 [https://github.com/Evelynn226/GlassReader](https://github.com/Evelynn226/GlassPlayer)
 
 ## 玻璃效果
 

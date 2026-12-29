@@ -17,7 +17,7 @@
   <img src="docs/images/glass.webp" width="100%" alt="Project Banner">
 </p>
 
-GlassImage 把图片和玻璃背景分层绘制。移动窗口时，桌面的颜色沿着窗口边缘折射，磨砂只作用于背景。按 **F11** 可以隐藏工具栏和玻璃背景，在纯黑画布上看图。
+GlassImage 基于 Rust 与 Windows 原生图形技术栈构建，采用 Direct3D 11、Direct2D 和 DirectComposition 实现 GPU 加速渲染，结合 rf-glass 实时玻璃引擎与 16 位浮点 scRGB 渲染管线，兼顾流畅交互、原生 HDR 显示与轻量化体验。
 >为实现最好的软件内字体渲染效果，推荐使用苹方字体。
 
 ## 项目初衷

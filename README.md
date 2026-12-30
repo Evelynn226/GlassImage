@@ -32,7 +32,7 @@ GlassImage 基于 Rust 与 Windows 原生图形技术栈构建，采用 Direct3D
 
 > 喜欢Glass项目的朋友，恳请帮忙右上角点个Star，感谢🙏
 
-🎉新项目已完成，欢迎使用Windows现代视频播放器 [GlassPlayer](https://github.com/Evelynn226/GlassPlayer) 
+### 🎉新项目已完成，欢迎使用Windows现代视频播放器 [GlassPlayer](https://github.com/Evelynn226/GlassPlayer) 
 
 ## 玻璃效果
 

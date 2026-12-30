@@ -8,6 +8,13 @@ pub enum PageTab {
     About,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Track {
+    Zoom,
+    Scroll,
+    Glass(usize),
+    Info,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     Open,
     Dark,
@@ -38,7 +45,8 @@ pub enum Act {
     Replace,
     Info,
     Glass,
-    Slider(usize),
+    MaximizedRefraction,
+    Slider(Track),
     Reset,
     Assoc,
     Hdr,
@@ -47,7 +55,9 @@ pub enum Act {
     Expand,
     Page(usize),
     Tab(PageTab),
+    AutoUpdate,
     CheckUpdate,
+    ShowUpdate,
     Homepage,
     Download,
     RawStore,
@@ -192,7 +202,11 @@ impl Ui<'_> {
             c.border(open, 7., self.t.edge, 0.85);
             c.folder(R(186., 10., 25., 34.), self.t.accent);
             c.text(R(216., 10., 42., 34.), "打开", 14, 0, self.t.txt);
-            let avail = w - 552.;
+            let mut avail = w - 552.;
+            if a.update.available() {
+                self.button(R(w - 352., 11., 78., 32.), Act::ShowUpdate, "有新版", true);
+                avail -= 86.;
+            }
             if avail > 45.
                 && let Some(p) = &a.path
             {
@@ -592,10 +606,25 @@ impl Ui<'_> {
             );
         }
     }
+    fn slider(&mut self, r: R, track: Track, label: &str, fraction: f32, value: &str) {
+        let R(x, y, w, h) = r;
+        let bar = R(x + 84., y, w - 142., h);
+        self.hit(bar, Act::Slider(track), "");
+        self.c.text(R(x, y, 80., h), label, 13, 0, self.t.dim);
+        self.c
+            .text(R(x + w - 52., y, 52., h), value, 13, 8, self.t.txt);
+        let m = bar.mid().1;
+        let d = fraction.clamp(0., 1.) * bar.2;
+        self.c
+            .fill(R(bar.0, m - 2., bar.2, 4.), 2., self.t.edge, 1.);
+        self.c.fill(R(bar.0, m - 2., d, 4.), 2., self.t.accent, 1.);
+        self.c
+            .fill(R(bar.0 + d - 6., m - 6., 12., 12.), 6., self.t.accent, 1.);
+    }
     fn panel(&mut self, w: f32, h: f32) {
         let a = self.a;
         let c = self.c;
-        let ph = 458f32.min(h - 76.);
+        let ph = 502f32.min(h - 76.);
         let r = R(w - 374., if a.full { 12. } else { 60. }, 360., ph);
         c.fill(R(r.0 - 3., r.1 + 5., r.2 + 6., r.3 + 3.), 17., 0, 0.18);
         c.fill(r, 14., self.t.panel, 1.);
@@ -702,7 +731,8 @@ impl Ui<'_> {
         let footer = y + ph - 63.;
         let gap = (footer - base) / 8.;
         if a.tab == PageTab::About {
-            let by = base + 8.;
+            let pad = ((ph - 414.) / 8.).max(0.);
+            let by = base + 4. + pad;
             c.photo(&a.logo, (x + 27., by + 25.), 50. / a.logo.w, 0);
             c.text(
                 R(x + 65., by, iw - 65., 27.),
@@ -719,13 +749,19 @@ impl Ui<'_> {
                 self.t.dim,
             );
             self.button(
-                R(x, by + 67., iw, 34.),
+                R(x, by + 57. + pad, iw, 32.),
                 Act::Homepage,
                 "GitHub 主页  ·  Evelynn226 / GlassImage",
                 false,
             );
+            self.toggle(
+                R(x, by + 94. + 2.0 * pad, iw, 32.),
+                Act::AutoUpdate,
+                "自动检查更新",
+                a.opt.auto_update,
+            );
             c.text(
-                R(x, by + 111., iw, 26.),
+                R(x, by + 125. + 2.5 * pad, iw, 23.),
                 &a.update.status(),
                 13,
                 0,
@@ -736,9 +772,9 @@ impl Ui<'_> {
                 },
             );
             self.button(
-                R(x, by + 146., 147., 36.),
+                R(x, by + 154. + 3.0 * pad, 147., 36.),
                 Act::CheckUpdate,
-                if matches!(a.update, update::Check::Pending(_)) {
+                if a.update.pending() {
                     "正在检查…"
                 } else {
                     "检查更新"
@@ -746,7 +782,7 @@ impl Ui<'_> {
                 !a.update.available(),
             );
             self.button(
-                R(x + 157., by + 146., iw - 157., 36.),
+                R(x + 157., by + 154. + 3.0 * pad, iw - 157., 36.),
                 Act::Download,
                 if a.update.available() {
                     "浏览器下载新版"
@@ -755,10 +791,16 @@ impl Ui<'_> {
                 },
                 a.update.available(),
             );
-            c.fill(R(x, by + 193., iw, 1.), 0., self.t.edge, 1.);
-            c.text(R(x, by + 199., iw, 26.), "相机 RAW", 15, 1, self.t.txt);
+            c.fill(R(x, by + 199. + 4.0 * pad, iw, 1.), 0., self.t.edge, 1.);
             c.text(
-                R(x, by + 225., iw, 23.),
+                R(x, by + 203. + 5.0 * pad, iw, 24.),
+                "相机 RAW",
+                15,
+                1,
+                self.t.txt,
+            );
+            c.text(
+                R(x, by + 226. + 5.5 * pad, iw, 23.),
                 "可选微软扩展，支持更多机型和完整解码",
                 13,
                 0,
@@ -773,9 +815,10 @@ impl Ui<'_> {
             return;
         }
         if a.tab == PageTab::View {
+            let gap = (footer - base) / 10.;
             c.text(R(x, base, iw, gap), "打开时的窗口大小", 13, 0, self.t.dim);
             self.segment(
-                R(x, base + gap, iw, 34.),
+                R(x, base + gap, iw, gap.min(34.)),
                 &[
                     (Act::Start(Startup::Normal), "常规窗口"),
                     (Act::Start(Startup::Maximized), "最大化"),
@@ -784,31 +827,47 @@ impl Ui<'_> {
                 Act::Start(a.opt.startup),
             );
             self.toggle(
-                R(x, base + gap * 2.25, iw, gap),
+                R(x, base + gap * 2.1, iw, gap),
                 Act::Remember,
                 "记住上次窗口位置和显示器",
                 a.opt.remember,
             );
             self.toggle(
-                R(x, base + gap * 3.25, iw, gap),
+                R(x, base + gap * 3.1, iw, gap),
                 Act::Info,
                 "左上角显示图片信息   (I)",
                 a.opt.info,
             );
             self.toggle(
-                R(x, base + gap * 4.25, iw, gap),
+                R(x, base + gap * 4.1, iw, gap),
                 Act::CenterLock,
                 "锁定水平居中",
                 a.opt.centered,
             );
             self.toggle(
-                R(x, base + gap * 5.15, iw, gap),
+                R(x, base + gap * 5.1, iw, gap),
                 Act::WheelMode,
                 "Ctrl + 滚轮缩放，滚轮上下移动",
                 a.opt.ctrl_zoom,
             );
+            let zoom = a.opt.zoom_factor();
+            let scroll = a.opt.scroll_factor();
+            self.slider(
+                R(x, base + gap * 6.1, iw, gap),
+                Track::Zoom,
+                "每格缩放",
+                (zoom - 1.01) / 0.49,
+                &format!("{zoom:.2}×"),
+            );
+            self.slider(
+                R(x, base + gap * 7.1, iw, gap),
+                Track::Scroll,
+                "上下移动",
+                (scroll - 0.1) / 2.9,
+                &format!("{scroll:.1}×"),
+            );
             self.toggle(
-                R(x, base + gap * 6., iw, gap),
+                R(x, base + gap * 8.15, iw, gap),
                 Act::Hdr,
                 "自动 HDR 输出",
                 a.opt.hdr,
@@ -820,7 +879,7 @@ impl Ui<'_> {
             } else {
                 "当前为 SDR 显示，自动压缩 HDR 高光".into()
             };
-            c.text(R(x, base + gap * 7., iw, 22.), &msg, 12, 0, self.t.dim);
+            c.text(R(x, base + gap * 9.1, iw, 22.), &msg, 12, 0, self.t.dim);
         } else {
             c.text(R(x, base, 90., gap), "界面字体", 14, 0, self.t.txt);
             let font = R(x + 85., base, iw - 85., gap);
@@ -846,28 +905,29 @@ impl Ui<'_> {
                 "rf-glass 玻璃效果",
                 a.opt.glass,
             );
-            let step = gap * 0.79;
-            for (i, s) in ["磨砂", "着色", "折射", "饱和度", "底色浓度", "信息卡浓度"]
+            self.toggle(
+                R(x, base + gap * 3.15, iw, gap),
+                Act::MaximizedRefraction,
+                "最大化时保留折射",
+                a.opt.maximized_refraction,
+            );
+            let step = gap * 0.64;
+            for (i, label) in ["磨砂", "着色", "折射", "饱和度", "底色浓度", "信息卡浓度"]
                 .iter()
                 .enumerate()
             {
-                let top = base + gap * 3.2 + step * i as f32;
-                let val = a.opt.params.get(i).copied().unwrap_or(a.opt.info_opacity);
-                let track = R(x + 84., top, iw - 128., step);
-                self.hit(track, Act::Slider(i), "");
-                c.text(R(x, top, 72., step), s, 13, 0, self.t.dim);
-                c.text(
-                    R(x + iw - 38., top, 38., step),
+                let top = base + gap * 4.2 + step * i as f32;
+                let (track, val) = match a.opt.params.get(i) {
+                    Some(&v) => (Track::Glass(i), v),
+                    None => (Track::Info, a.opt.info_opacity),
+                };
+                self.slider(
+                    R(x, top, iw, step),
+                    track,
+                    label,
+                    val / 100.,
                     &format!("{val:.0}"),
-                    12,
-                    8,
-                    self.t.txt,
                 );
-                let m = track.mid().1;
-                let d = val * track.2 / 100.;
-                c.fill(R(track.0, m - 2., track.2, 4.), 2., self.t.edge, 1.);
-                c.fill(R(track.0, m - 2., d, 4.), 2., self.t.accent, 1.);
-                c.fill(R(track.0 + d - 6., m - 6., 12., 12.), 6., self.t.accent, 1.);
             }
         }
         self.button(R(x, footer + 8., 108., 38.), Act::Reset, "全部重置", false);

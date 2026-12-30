@@ -51,6 +51,10 @@ struct Options {
     info_opacity: f32,
     centered: bool,
     ctrl_zoom: bool,
+    zoom_percent: u8,
+    scroll_tenths: u8,
+    maximized_refraction: bool,
+    auto_update: bool,
     startup: Startup,
     remember: bool,
     font: String,
@@ -66,10 +70,23 @@ impl Default for Options {
             info_opacity: 74.,
             centered: false,
             ctrl_zoom: false,
+            zoom_percent: 10,
+            scroll_tenths: 10,
+            maximized_refraction: true,
+            auto_update: true,
             startup: Startup::Normal,
             remember: true,
             font: DEFAULT_FONT.into(),
         }
+    }
+}
+
+impl Options {
+    fn zoom_factor(&self) -> f32 {
+        1.0 + f32::from(self.zoom_percent.clamp(1, 50)) / 100.
+    }
+    fn scroll_factor(&self) -> f32 {
+        f32::from(self.scroll_tenths.clamp(1, 30)) / 10.
     }
 }
 
@@ -203,7 +220,7 @@ struct App {
     exit: bool,
     mouse: (f32, f32),
     drag: bool,
-    slide: Option<(usize, Rect)>,
+    slide: Option<(ui::Track, Rect)>,
     hits: Vec<Hit>,
     hovered: Instant,
     click: Option<(Instant, (f32, f32))>,
@@ -441,7 +458,7 @@ impl App {
         let lo = (8. / pic.w.max(pic.h)).min(0.025);
         let hi =
             (64. / self.canvas.dpi).max(self.area().2.max(self.area().3) / pic.w.min(pic.h) * 2.);
-        self.target.zoom(steps, lo, hi);
+        self.target.zoom(steps, self.opt.zoom_factor(), lo, hi);
         self.fit = false;
         if !self.moving {
             self.last = Instant::now()
@@ -468,7 +485,8 @@ impl App {
             return;
         }
         let height = if self.turn % 2 == 0 { pic.h } else { pic.w };
-        self.target.scroll(steps, height, self.area().3);
+        self.target
+            .scroll(steps * self.opt.scroll_factor(), height, self.area().3);
         self.fit = false;
         if !self.moving {
             self.last = Instant::now();
@@ -533,13 +551,17 @@ impl App {
                     self.load(path)
                 }
             }
-            Dark | Glass | Reset | Hdr => {
+            Dark | Glass | Reset | Hdr | MaximizedRefraction => {
                 match action {
                     Dark => self.opt.dark = !self.opt.dark,
                     Glass => self.opt.glass = !self.opt.glass,
+                    MaximizedRefraction => {
+                        self.opt.maximized_refraction = !self.opt.maximized_refraction
+                    }
                     Hdr => self.opt.hdr = !self.opt.hdr,
                     _ => {
                         self.opt = Options::default();
+                        self.update.schedule(true);
                         self.canvas.set_font(&self.opt.font);
                         self.expanded = true;
                         self.page = 0;
@@ -572,7 +594,17 @@ impl App {
             Homepage => update::browse(update::HOME)?,
             Download => update::browse(update::RELEASES)?,
             RawStore => update::browse(update::RAW_STORE)?,
-            CheckUpdate => self.update.start()?,
+            CheckUpdate => self.update.start(false)?,
+            AutoUpdate => {
+                self.opt.auto_update = !self.opt.auto_update;
+                self.update.schedule(self.opt.auto_update);
+                self.save();
+            }
+            ShowUpdate => {
+                self.settings = true;
+                self.picker = None;
+                self.tab = ui::PageTab::About;
+            }
             Start(mode) => {
                 self.opt.startup = mode;
                 if mode == Startup::Normal && self.opt.remember && self.win.is_maximized() {
@@ -713,14 +745,17 @@ impl App {
         }
     }
     fn slide(&mut self) {
-        if let Some((i, r)) = self.slide {
-            let v = ((self.mouse.0 - r.0) * 100. / r.2).round().clamp(0., 100.);
-            if i == 5 {
-                self.opt.info_opacity = v;
-                return;
+        if let Some((track, r)) = self.slide {
+            let fraction = ((self.mouse.0 - r.0) / r.2).clamp(0., 1.);
+            match track {
+                ui::Track::Zoom => self.opt.zoom_percent = 1 + (fraction * 49.).round() as u8,
+                ui::Track::Scroll => self.opt.scroll_tenths = 1 + (fraction * 29.).round() as u8,
+                ui::Track::Info => self.opt.info_opacity = (fraction * 100.).round(),
+                ui::Track::Glass(i) => {
+                    self.opt.params[i] = (fraction * 100.).round();
+                    self.look();
+                }
             }
-            self.opt.params[i] = v;
-            self.look();
         }
     }
     fn press(&mut self) {
@@ -889,7 +924,6 @@ impl App {
             F11 => Full,
             Escape if self.settings => Settings,
             Escape if self.full => Full,
-            Escape if self.expanded && self.opt.info && self.pic.is_some() => Expand,
             Escape => Act::Close,
             _ => return,
         };
@@ -942,6 +976,7 @@ fn apply_look(hwnd: isize, opt: &Options) {
         rf_glass::detach(hwnd);
         return;
     }
+    rf_glass::set_flat_maximized(!opt.maximized_refraction);
     let [frost, tint, refraction, saturation, _] = opt.params;
     rf_glass::set_look(
         rf_glass::LookParams {
@@ -1191,6 +1226,7 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
     if diagnostic {
         app.win.set_focus();
     }
+    app.update.schedule(!automated && app.opt.auto_update);
     let shown = Instant::now();
     let prepared_ms = start.elapsed().as_millis();
     let mut reveal_ms = None;
@@ -1259,7 +1295,7 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                     }
                     WindowEvent::ModifiersChanged(state) => app.ctrl = state.control_key(),
                     WindowEvent::MouseWheel { delta, .. } => app.wheel(match delta {
-                        MouseScrollDelta::LineDelta(_, n) => n,
+                        MouseScrollDelta::LineDelta(_, n) => zoom::wheel_steps(n),
                         MouseScrollDelta::PixelDelta(p) => p.y as f32 / 100.,
                         _ => 0.,
                     }),
@@ -1390,7 +1426,7 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                         }
                     }
                 }
-                if app.update.poll() {
+                if app.update.poll(now) {
                     app.win.request_redraw();
                 }
                 if placement_due.is_some_and(|due| now >= due) {
@@ -1441,8 +1477,8 @@ fn run(path: Option<PathBuf>, snap: Option<PathBuf>) -> Result<()> {
                     *flow = ControlFlow::Poll
                 } else {
                     let mut wake = if tooltip { poll } else { poll.min(tip) };
-                    if matches!(app.update, update::Check::Pending(_)) {
-                        wake = wake.min(now + Duration::from_millis(80));
+                    if let Some(due) = app.update.wake(now) {
+                        wake = wake.min(due);
                     }
                     if let Some(due) = placement_due {
                         wake = wake.min(due);
@@ -1481,6 +1517,12 @@ fn preferences_upgrade_and_roundtrip() {
     assert_eq!(opt.params[1], 61.);
     assert_eq!(opt.font, DEFAULT_FONT);
     assert!(!opt.ctrl_zoom);
+    assert!(opt.auto_update && opt.maximized_refraction);
+    assert_eq!((opt.zoom_factor(), opt.scroll_factor()), (1.1, 1.0));
+    opt.auto_update = false;
+    opt.maximized_refraction = false;
+    opt.zoom_percent = 25;
+    opt.scroll_tenths = 17;
     opt.ctrl_zoom = true;
     opt.info = false;
     opt.centered = true;
@@ -1488,6 +1530,8 @@ fn preferences_upgrade_and_roundtrip() {
     opt.font = "宋体".into();
     let saved: Options = serde_json::from_slice(&serde_json::to_vec(&opt).unwrap()).unwrap();
     assert!(saved.centered && !saved.info && saved.ctrl_zoom);
+    assert!(!saved.auto_update && !saved.maximized_refraction);
+    assert_eq!((saved.zoom_factor(), saved.scroll_factor()), (1.25, 1.7));
     assert_eq!(saved.font, "宋体");
     assert_eq!(saved.startup, Startup::Maximized);
 }

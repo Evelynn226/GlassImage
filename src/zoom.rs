@@ -1,13 +1,40 @@
 //! Pan is in logical pixels relative to the viewport center. Scale is in
 //! logical pixels per source pixel. The spring runs in log scale so increasing
 //! and decreasing magnification feel symmetric, even for a high-resolution wheel.
+use windows::Win32::UI::WindowsAndMessaging::{
+    SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+};
+
+// Tao 0.38 converts wheel detents to Windows scroll lines. Undo that
+// conversion, including Tao's three-line fallback for page scrolling.
+pub fn wheel_steps(lines: f32) -> f32 {
+    let mut count = 3u32;
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some((&raw mut count).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    detents(lines, count)
+}
+
+fn detents(lines: f32, count: u32) -> f32 {
+    let per_step = match count {
+        0 => return 0.,
+        u32::MAX => 3,
+        n => n,
+    };
+    lines / per_step as f32
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct View {
     pub x: f32,
     pub y: f32,
     pub z: f32,
 }
-const STEP: f32 = 1.10;
 impl View {
     pub fn drag(&mut self, dx: f32, dy: f32, centered: bool) {
         self.x = if centered { 0. } else { self.x + dx };
@@ -21,8 +48,8 @@ impl View {
         // A previous free drag may already be past the edge. Do not jump on the next tick.
         self.y = (self.y + delta).clamp((-limit).min(self.y), limit.max(self.y));
     }
-    pub fn zoom(&mut self, steps: f32, lo: f32, hi: f32) {
-        let z = (self.z * STEP.powf(steps)).clamp(lo, hi);
+    pub fn zoom(&mut self, steps: f32, factor: f32, lo: f32, hi: f32) {
+        let z = (self.z * factor.powf(steps)).clamp(lo, hi);
         let ratio = z / self.z;
         // The source pixel under the center stays fixed after a manual pan.
         self.x *= ratio;
@@ -97,6 +124,27 @@ mod tests {
         z: 1.,
     };
     #[test]
+    fn wheel_steps_respect_detents_and_partial_ticks() {
+        for n in [1, 3, 6, 12] {
+            assert_eq!(detents(n as f32, n), 1.);
+            assert_eq!(detents(-(n as f32) / 4., n), -0.25);
+        }
+        assert_eq!(detents(3., u32::MAX), 1.);
+        assert_eq!(detents(0., 0), 0.);
+    }
+    #[test]
+    fn custom_zoom_and_scroll() {
+        let mut view = START;
+        view.zoom(0.5, 1.44, 0.01, 64.);
+        assert_eq!(view.z, 1.2);
+        view.zoom(-0.5, 1.44, 0.01, 64.);
+        assert_eq!(view.z, 1.);
+        view.scroll(2.5, 3000., 600.);
+        assert!((view.y - 157.5).abs() < 0.001);
+        view.zoom(1., 1.20, 0.01, 64.);
+        assert!((view.y / view.z - 157.5).abs() < 0.001);
+    }
+    #[test]
     fn vertical_scroll_and_lock() {
         let mut v = START;
         v.drag(60., -50., false);
@@ -106,7 +154,7 @@ mod tests {
         assert_eq!(v.x, 0.);
         v.scroll(80., 1600., 600.);
         assert_eq!(v.y, 500.);
-        v.zoom(1., 0.01, 64.);
+        v.zoom(1., 1.10, 0.01, 64.);
         assert_eq!((v.x, v.y), (0., 550.));
         v.scroll(-80., 1600., 600.);
         assert_eq!(v.y, -580.);
@@ -116,7 +164,7 @@ mod tests {
         for fps in [30, 60, 120, 160, 240] {
             let mut view = START;
             let mut target = view;
-            target.zoom(1., 0.01, 64.);
+            target.zoom(1., 1.10, 0.01, 64.);
             assert_eq!(target.z, 1.1);
             let mut spring = Spring::default();
             let mut high = 1f32;
@@ -144,7 +192,7 @@ mod tests {
         let mut to = view;
         let mut spring = Spring::default();
         for n in [1., 2., 0.5, -3.5] {
-            to.zoom(n, 0.01, 64.);
+            to.zoom(n, 1.10, 0.01, 64.);
             for _ in 0..7 {
                 spring.step(&mut view, to, 1. / 120.);
                 assert!((view.x / view.z - 55.).abs() < 0.0001);

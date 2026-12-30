@@ -1,4 +1,4 @@
-GlassImage 0.3.0 • Third-party software
+GlassImage 0.4.0 • Third-party software
 rf-glass at https://github.com/gelenmedya/rustyfiles/tree/ee3d5d1fde5d259fd787820e1b62669b80d6f0e1/crates/rf-glass
 avif-decode 3.0.0 has local modifications for metadata, limits, AVIF sequences and the portable decoder.
 The unmodified MPL-2.0 source for avif-parse 2.1.0 is available from https://crates.io/api/v1/crates/avif-parse/2.1.0/download

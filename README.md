@@ -124,6 +124,38 @@ GlassImage 基于 Rust 与 Windows 原生图形技术栈构建，采用 Direct3D
 - [GlassPulse](https://github.com/Evelynn226/GlassPulse) 性能监控浮窗
 - [GlassNote](https://github.com/Evelynn226/GlassNote) 文本代码编辑器
 
+## 😊Glass系列产品小Q&A
+<details>
+<summary>📌为什么要做Glass？</summary>
+
+> 作为一个注重视觉设计的人，我过去常年使用 Mac 系统。随着 AI 技术的发展，我逐渐转向了 Windows 平台。但习惯了苹果简洁、优雅的设计美学后，总觉得 Windows 上很难找到一款真正符合自己审美的软件。
+于是，我决定亲自动手，打造一款自己喜欢的软件。
+特别感谢 [Rustyfiles](https://github.com/gelenmedya/rustyfiles)，为本项目提供了宝贵的开发灵感。
+
+</details>
+
+<details>
+<summary>📌会不会做全平台？</summary>
+
+> 项目最初只是为了满足自己的使用需求，因此暂时不会投入额外精力进行跨平台适配或兼容性测试。
+目前，所有项目均基于我自己的使用环境进行开发和测试：Windows 11 最新版本、NVIDIA 40系显卡，以及 4K 160Hz HDR 显示器。
+
+</details>
+
+<details>
+<summary>📌用什么工具写的？</summary>
+
+> 设计上自己出原型图，编程上使用O&A两家目前最强的商业大模型混合编写
+
+</details>
+
+<details>
+<summary>📌后续计划？</summary>
+
+> 目前，我的个人电脑已经全面换装 Glass 系列产品。现有产品在后续修复一些小 Bug 后，便会进入相对稳定的维护阶段。除非有特别值得加入的新功能，否则不会再进行大规模更新。如果有好的功能建议，欢迎通过 Issues 提出。当然，这并不意味着 Glass 系列就此停下脚步，未来也有可能推出全新的 Glass 系列产品。
+
+</details>
+
 ## 从源码构建
 
 准备 x64 Windows、Rust stable MSVC 1.98 或更新版本、Visual Studio C++ 构建工具和 Windows SDK。首次构建需要联网获取依赖及固定提交的 rf-glass。
